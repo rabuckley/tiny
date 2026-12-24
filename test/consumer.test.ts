@@ -1,0 +1,126 @@
+import { execFileSync } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterAll, beforeAll, expect, test } from 'vitest'
+
+const root = resolve(import.meta.dirname, '..')
+const tsc = join(root, 'node_modules/typescript/bin/tsc')
+let project: string
+
+const run = (...args: string[]) => {
+  try {
+    return execFileSync(process.execPath, args, { cwd: project, encoding: 'utf8' })
+  } catch (error) {
+    // tsc reports on stdout, which the error's own message leaves out.
+    throw new Error((error as { stdout: string }).stdout, { cause: error })
+  }
+}
+
+beforeAll(() => {
+  project = mkdtempSync(join(tmpdir(), 'tiny-consumer-'))
+  const installed = join(project, 'node_modules/@rabuckley/tiny')
+  mkdirSync(installed, { recursive: true })
+  cpSync(join(root, 'package.json'), join(installed, 'package.json'))
+  run(tsc, '-p', join(root, 'tsconfig.build.json'), '--outDir', join(installed, 'dist'))
+  writeFileSync(join(project, 'package.json'), '{ "type": "module" }')
+})
+
+afterAll(() => {
+  rmSync(project, { recursive: true, force: true })
+})
+
+test.for(['index', 'standard'])('the published types of %s are as recorded', async (name) => {
+  const declarations = readFileSync(
+    join(project, 'node_modules/@rabuckley/tiny/dist', `${name}.d.ts`),
+    'utf8',
+  )
+  await expect(declarations.replaceAll('\r\n', '\n')).toMatchFileSnapshot(`api/${name}.d.ts.snap`)
+})
+
+const exportsOfEveryKind = `
+import * as t from '@rabuckley/tiny'
+import { standard } from '@rabuckley/tiny/standard'
+
+export { Fail } from '@rabuckley/tiny'
+export const User = t.object({ name: t.string, age: t.optional(t.number) })
+export const Pair = t.tuple(t.string, t.array(t.record(t.boolean)))
+export const Circle = t.object({ type: t.literal('circle'), radius: t.number })
+export const Shape = t.tagged('type', { circle: Circle })
+export const Login = standard(User)
+export const day = (input: unknown) => (input instanceof Date ? input : t.fail('expected date'))
+export const nonEmpty = (s: string) => (s ? s : t.fail('expected text'))
+export const Name = t.pipe(t.string, nonEmpty)
+export const Even = t.check(t.number, (n) => n % 2 === 0, 'expected even number')
+export const later = t.pipe(t.string, async (s) => s)
+export const nullable = <P extends t.Parser<unknown>>(parser: P) =>
+  t.union(parser, t.literal(null))
+export const taggedBy = <P extends t.Parser<unknown>>(parser: P) => t.tagged('type', { a: parser })
+export const result = User({ name: 'Ada' })
+export const failure = t.fail('no')
+export class Failed extends t.Fail {}
+`
+
+const examples = [
+  ...readFileSync(join(root, 'README.md'), 'utf8').matchAll(/```ts\n([\s\S]*?)```/gu),
+].map(([, code]) => code!.replaceAll(/^(?=(?:const|type) )/gmu, 'export '))
+
+test.for([
+  ['nodenext', 'nodenext'],
+  ['esnext', 'bundler'],
+] as const)(
+  'its declarations can be emitted and used (module %s)',
+  { timeout: 60_000 },
+  ([module, moduleResolution]) => {
+    const source = join(project, 'src')
+    rmSync(source, { recursive: true, force: true })
+    mkdirSync(source)
+    for (const [i, code] of [exportsOfEveryKind, ...examples].entries())
+      writeFileSync(join(source, `module${i}.ts`), code)
+    writeFileSync(
+      join(project, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'es2022',
+          lib: ['es2022', 'dom'],
+          module,
+          moduleResolution,
+          types: [],
+          strict: true,
+          declaration: true,
+          skipLibCheck: false,
+          rootDir: 'src',
+          outDir: 'out',
+        },
+        include: ['src'],
+      }),
+    )
+    run(tsc)
+
+    writeFileSync(
+      join(project, 'use.ts'),
+      `import { day, result, Fail } from './out/module0.js'
+     const date: Date | Fail = day(1)
+     if (!(result instanceof Fail)) result.name satisfies string
+     console.log(date instanceof Fail, result)`,
+    )
+    run(
+      tsc,
+      '--ignoreConfig',
+      '--noEmit',
+      '--strict',
+      '--module',
+      module,
+      '--target',
+      'es2022',
+      '--moduleResolution',
+      moduleResolution,
+      '--lib',
+      'es2022,dom',
+      '--types',
+      '',
+      'use.ts',
+    )
+    expect(run('use.ts')).toBe("true { name: 'Ada' }\n")
+  },
+)

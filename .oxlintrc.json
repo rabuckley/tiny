@@ -1,0 +1,95 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "vitest"],
+  // `style` and `restriction` hold rules that contradict each other, so choose from them one by one.
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "pedantic": "error",
+    "perf": "error"
+  },
+  "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
+  "rules": {
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_" }],
+    "typescript/consistent-type-imports": "error",
+    "typescript/no-explicit-any": "error",
+
+    // TypeScript covers these, and allows exhaustive switches and a type and value that share a name.
+    "typescript/consistent-return": "off",
+    "no-redeclare": "off",
+    // `Fail` has a private member that makes its type nominal.
+    "no-unused-private-class-members": "off",
+    // Turning `unknown` into a type is what this library is for.
+    "typescript/no-unsafe-type-assertion": "off",
+    // Most library types cannot meet it.
+    "typescript/prefer-readonly-parameter-types": "off",
+    // The `postMessage` here is Node's, which takes no target origin.
+    "unicorn/require-post-message-target-origin": "off",
+    "typescript/switch-exhaustiveness-check": [
+      "error",
+      { "considerDefaultExhaustiveForUnions": true }
+    ],
+    // tsconfig.json turns on the TypeScript equivalent, which knows when a case cannot end.
+    "no-fallthrough": "off",
+    // Here `| 0` wraps to 32 bits, which `Math.trunc` does not.
+    "unicorn/prefer-math-trunc": "off",
+    "max-lines": "off",
+    "max-lines-per-function": "off"
+  },
+  "overrides": [
+    {
+      // Parallel runs would disturb timings and use unbounded memory.
+      "files": ["bench/**", "scripts/**"],
+      "rules": { "no-await-in-loop": "off" }
+    },
+    {
+      // These tests pass odd values and wrongly typed arguments on purpose.
+      "files": ["test/**"],
+      "rules": {
+        "max-classes-per-file": "off",
+        "oxc/no-map-spread": "off",
+        "no-extend-native": "off",
+        "no-new-wrappers": "off",
+        "no-sparse-arrays": "off",
+        "symbol-description": "off",
+        "typescript/no-explicit-any": "off",
+        "typescript/no-misused-spread": "off",
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-class-instance-assignment": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-return": "off",
+        "typescript/prefer-nullish-coalescing": ["error", { "ignoreTernaryTests": true }],
+        "typescript/restrict-template-expressions": "off",
+        "typescript/strict-boolean-expressions": ["error", { "allowAny": true }],
+        "typescript/strict-void-return": "off",
+        "typescript/unbound-method": "off",
+        "unicorn/consistent-function-scoping": "off",
+        "unicorn/new-for-builtins": "off",
+        "unicorn/no-array-fill-with-reference-type": "off",
+        "unicorn/no-new-array": "off",
+        "unicorn/no-thenable": "off",
+        "unicorn/no-useless-undefined": "off",
+        "vitest/no-conditional-expect": "off",
+        "vitest/no-conditional-in-test": "off"
+      }
+    },
+    {
+      // These only have to compile, and must contain mistakes.
+      "files": ["test/types*.ts"],
+      "rules": {
+        "no-unused-expressions": "off",
+        "no-unused-vars": "off",
+        "typescript/ban-ts-comment": "off",
+        "typescript/ban-types": "off",
+        "typescript/no-unnecessary-type-parameters": "off"
+      }
+    },
+    {
+      // The properties it generates tests from do the asserting.
+      "files": ["test/property.test.ts"],
+      "rules": { "vitest/expect-expect": "off", "vitest/valid-title": "off" }
+    }
+  ]
+}

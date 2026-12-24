@@ -1,0 +1,50 @@
+{
+  "name": "@rabuckley/tiny",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Validation without a schema language: a schema is a function from unknown to T | Fail.",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./standard": {
+      "types": "./dist/standard.d.ts",
+      "default": "./dist/standard.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "fuzz": "node scripts/fuzz.ts",
+    "mutate": "node scripts/mutate.ts",
+    "size": "node scripts/size.ts",
+    "bench": "node bench/run.ts",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "@standard-schema/spec": "1.1.0",
+    "@types/node": "^26.6.12",
+    "arktype": "3.0.11",
+    "esbuild": "0.28.2",
+    "fast-check": "5.0.1",
+    "mitata": "1.0.34",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "typescript": "7.1.2",
+    "valibot": "1.6.0",
+    "vitest": "5.1.2",
+    "zod": "4.6.7"
+  },
+  "packageManager": "pnpm@12.6.0"
+}
