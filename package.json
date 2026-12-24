@@ -1,8 +1,12 @@
 {
   "name": "@rabuckley/tiny",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Validation without a schema language: a schema is a function from unknown to T | Fail.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rabuckley/tiny.git"
+  },
   "files": [
     "dist"
   ],
@@ -18,8 +22,12 @@
       "default": "./dist/standard.js"
     }
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "pnpm build",
     "typecheck": "tsc",
     "test": "vitest run",
     "fuzz": "node scripts/fuzz.ts",

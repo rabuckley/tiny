@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # npm trusted publishing exchanges this OIDC token for publish rights, so no npm token is stored.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/setup@v3.2.0
+        with:
+          runtime: node@26
+          cache: true
+          require-lockfile: true
+      # The benchmarks import the package by name, so lint and typecheck need its build.
+      - run: pnpm build
+      - run: pnpm check
+      # A release checkout is a detached HEAD, which pnpm's branch check rejects.
+      - run: pnpm publish --no-git-checks
