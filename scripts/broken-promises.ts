@@ -56,10 +56,10 @@ const promises: Record<string, Break[] | string> = {
     },
   ],
   'Containers nest at most 500 deep.': [
-    { from: 'depth > 499', to: 'depth > 500' },
-    { from: 'depth > 499', to: 'depth > 498' },
-    { from: '(tooDeep ||= depth > 499)', to: 'depth > 499' },
-    { from: 'if (!--depth) tooDeep = false', to: '--depth' },
+    { from: 'ancestors.length > 499', to: 'ancestors.length > 500' },
+    { from: 'ancestors.length > 499', to: 'ancestors.length > 498' },
+    { from: 'ancestors.includes(input)', to: 'false' },
+    { from: 'ancestors.pop()', to: '' },
   ],
   'Two copies of the library share one `Fail`.': [
     { from: "Symbol.for('tiny.Fail')", to: "Symbol('tiny.Fail')" },

@@ -172,20 +172,18 @@ export const tagged = <const B extends Named<Parser<unknown>>, T = InferShape<B>
   }
 }
 
-let depth = 0
-// Stays set until the outermost container returns. Otherwise each `union` on the way out would descend
-// again with its next member, which takes time exponential in the depth.
-let tooDeep = false
+// Only ancestors count. Siblings and later union members may parse the same input again.
+const ancestors: unknown[] = []
 
 const limitDepth =
   <T>(parser: Parser<T>): Parser<T> =>
   (input) => {
-    if ((tooDeep ||= depth > 499)) return fail('nested too deeply')
-    depth++
+    if (ancestors.length > 499 || ancestors.includes(input)) return fail('nested too deeply')
+    ancestors.push(input)
     try {
       return parser(input)
     } finally {
-      if (!--depth) tooDeep = false
+      ancestors.pop()
     }
   }
 

@@ -341,10 +341,9 @@ These are all the built-in keys. They will not change without a major version.
 - **Each container reports at most 100 issues,** and fewer if their paths are long, so that small
   hostile inputs cannot cost seconds of work. The limit never changes whether a schema
   accepts the input.
-- **Containers nest at most 500 deep.** A container schema rejects anything deeper, or that contains
-  itself, so that it cannot exhaust the stack. You cannot change the limit. `union` treats this like any
-  other rejection and tries its next member. A union with a member that accepts anything, such as
-  `unknown`, therefore accepts input that is too deep.
+- **Containers nest at most 500 deep.** A container rejects a deeper call or a value already on the
+  current path. Siblings can share a value. A rejected `union` member leaves the next member free
+  to parse the same input, so a fallback such as `unknown` can still accept it.
 - **Use `tagged` in recursive unions.** `union` tries each member in turn, and object members that
   start alike take time exponential in the depth.
 - **The library does not limit your regular expressions.** One that backtracks can take
