@@ -210,6 +210,36 @@ describe('data for translation', () => {
     ])
   })
 
+  test('only the translation fields of metadata can affect an issue', () => {
+    const metadata = {
+      ...data,
+      message: 'unrelated',
+      path: 'invalid',
+      get extra(): never {
+        throw new Error('unrelated getter')
+      },
+    }
+    const expected = [{ ...located, path: ['password'] }]
+    expect(fail(located.message, ['password'], metadata).issues).toStrictEqual(expected)
+    const password = check(string, () => false, located.message, ['password'], metadata)
+    expect(issuesOf(password(''))).toStrictEqual(expected)
+    expect(() => parse(password, '')).toThrow('password: expected 8+ characters')
+  })
+
+  test('metadata can supply code and values through inherited getters', () => {
+    class Metadata {
+      get code() {
+        return data.code
+      }
+      get values() {
+        return data.values
+      }
+    }
+    expect(fail(located.message, [], new Metadata()).issues).toStrictEqual([
+      { ...located, path: [] },
+    ])
+  })
+
   test('it survives nesting in every container', () => {
     const bad = () => fail('expected 8+ characters', [], data)
     const nested = object({ a: array(tuple(record(union(bad, bad)))) })

@@ -28,7 +28,7 @@ export const Fail: typeof Failure = ((globalThis as { [key: symbol]: typeof Fail
 
 /** `path` locates the value at fault, relative to the input of the parser that fails. */
 export const fail = (message: string, path: readonly PropertyKey[] = [], data?: IssueData): Fail =>
-  new Fail([{ message, path, ...data }])
+  new Fail([data ? { message, path, code: data.code, values: data.values } : { message, path }])
 
 // The fallback lets TypeScript prove that a generic such as T extends number is synchronous
 // even when it cannot yet evaluate Extract. The valueOf member admits primitives.
@@ -190,14 +190,13 @@ const limitDepth =
 // Every container copies the paths of the issues inside it, and `parse` prints them, so long paths use
 // up the room sooner: roughly 9 for each step, plus the length of this container's key, up to 10,000.
 // A container's own issues have an empty path here and cost nothing, so long keys cannot hide them.
-const hasRoom = (issues: readonly Issue[], key: PropertyKey, path: readonly PropertyKey[]) =>
-  issues.length < 100 &&
-  issues.length * (path.length > 0 ? path.length * 9 + String(key).length : 0) < 1e4
-
 const addIssues = (issues: Issue[] | undefined, key: PropertyKey, result: Fail): Issue[] => {
   issues ??= []
   for (const { message, path, code, values } of result.issues)
-    if (hasRoom(issues, key, path))
+    if (
+      issues.length < 100 &&
+      issues.length * (path.length > 0 ? path.length * 9 + String(key).length : 0) < 1e4
+    )
       issues.push({
         message,
         path: [key, ...path],

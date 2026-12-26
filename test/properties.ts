@@ -4,6 +4,7 @@ import * as v from 'valibot'
 import { z } from 'zod'
 import {
   Fail,
+  fail,
   number,
   object,
   optional,
@@ -248,6 +249,25 @@ export const properties = [
       insist(
         result[key] === Object.getOwnPropertyDescriptor(input, key)?.value,
         'record leaked a value',
+      )
+    },
+  ),
+
+  property(
+    'translation metadata contributes only code and values',
+    fc.record({
+      code: fc.string(),
+      values: fc.array(fc.integer()),
+      message: fc.string(),
+      path: hostile,
+      other: hostile,
+    }),
+    (data) => {
+      const { code, values } = data
+      const result = fail('message', ['field'], data)
+      insist(
+        isDeepStrictEqual(result.issues, [{ message: 'message', path: ['field'], code, values }]),
+        'unexpected issue data',
       )
     },
   ),
