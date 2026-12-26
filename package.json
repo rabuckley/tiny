@@ -8,7 +8,10 @@
     "url": "git+https://github.com/rabuckley/tiny.git"
   },
   "files": [
-    "dist"
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/standard.js",
+    "dist/standard.d.ts"
   ],
   "type": "module",
   "sideEffects": false,
@@ -27,7 +30,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "prepublishOnly": "pnpm build",
+    "prepack": "npm run build",
     "typecheck": "tsc",
     "test": "vitest run",
     "fuzz": "node scripts/fuzz.ts",
@@ -37,7 +40,7 @@
     "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test"
+    "check": "pnpm format:check && pnpm build && pnpm lint && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "@standard-schema/spec": "1.1.0",

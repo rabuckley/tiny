@@ -24,8 +24,6 @@ jobs:
           runtime: node@26
           cache: true
           require-lockfile: true
-      # The benchmarks import the package by name, so lint and typecheck need its build.
-      - run: pnpm build
       - run: pnpm check
       # A release checkout is a detached HEAD, which pnpm's branch check rejects.
       - run: pnpm publish --no-git-checks

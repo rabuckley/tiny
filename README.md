@@ -35,7 +35,7 @@ runtime. The source is [one file](src/index.ts) of about 300 lines, so you can r
 ([Zod](https://zod.dev), [Valibot](https://valibot.dev)), asynchronous validation, or the
 fastest validation of valid input ([ArkType](https://arktype.io)). See [how they compare](#comparison).
 
-tiny is not on npm yet.
+Install with `npm install @rabuckley/tiny`.
 
 ## Validating
 
@@ -370,7 +370,7 @@ copy.
 
 | Command       |                                                                       |
 | ------------- | --------------------------------------------------------------------- |
-| `pnpm check`  | formatting, lint, types and tests                                     |
+| `pnpm check`  | formatting, build, lint, types and tests                              |
 | `pnpm fuzz`   | a longer run of the property tests                                    |
 | `pnpm mutate` | changes the source in many small ways, and checks that the tests fail |
 | `pnpm size`   | the size table above, with more cases, and a check of the size budget |

@@ -27,7 +27,5 @@ jobs:
           runtime: node@26
           cache: true
           require-lockfile: true
-      # The benchmarks import the package by name, so lint and typecheck need its build.
-      - run: pnpm build
       - run: pnpm check
       - run: pnpm size

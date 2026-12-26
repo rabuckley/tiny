@@ -1,5 +1,13 @@
-import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, execSync } from 'node:child_process'
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, expect, test } from 'vitest'
@@ -28,6 +36,29 @@ beforeAll(() => {
 
 afterAll(() => {
   rmSync(project, { recursive: true, force: true })
+})
+
+test('packing builds current entry points and excludes leftovers', { timeout: 30_000 }, () => {
+  const cwd = join(project, 'package')
+  mkdirSync(join(cwd, 'dist'), { recursive: true })
+  for (const file of ['src', 'tsconfig.json', 'tsconfig.build.json', 'package.json'])
+    cpSync(join(root, file), join(cwd, file), { recursive: true })
+  symlinkSync(join(root, 'node_modules'), join(cwd, 'node_modules'), 'junction')
+  writeFileSync(join(cwd, 'dist/index.js'), 'stale')
+  writeFileSync(join(cwd, 'dist/formats.js'), '')
+  writeFileSync(join(cwd, 'dist/formats.d.ts'), '')
+  const output = execSync('npm pack --dry-run --json', { cwd, encoding: 'utf8' })
+  expect(readFileSync(join(cwd, 'dist/index.js'), 'utf8')).toBe(
+    readFileSync(join(project, 'node_modules/@rabuckley/tiny/dist/index.js'), 'utf8'),
+  )
+  const files: { path: string }[] = JSON.parse(output)[0].files
+  expect(files.map(({ path }) => path).toSorted()).toEqual([
+    'dist/index.d.ts',
+    'dist/index.js',
+    'dist/standard.d.ts',
+    'dist/standard.js',
+    'package.json',
+  ])
 })
 
 test.for(['index', 'standard'])('the published types of %s are as recorded', async (name) => {
