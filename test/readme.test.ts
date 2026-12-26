@@ -2,11 +2,19 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { expect, test } from 'vitest'
+import { brokenPromises } from '../scripts/broken-promises.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const examples = [
   ...readFileSync(join(root, 'README.md'), 'utf8').matchAll(/```ts\n([\s\S]*?)```/gu),
 ]
+
+test('the documented promises still generate mutations against the current source', () => {
+  const mutations = brokenPromises((file) =>
+    readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n'),
+  )
+  expect(mutations.length).toBeGreaterThan(0)
+})
 
 test('the examples in the README compile and run', () => {
   expect(examples.length).toBeGreaterThan(2)

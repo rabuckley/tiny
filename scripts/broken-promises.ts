@@ -61,6 +61,9 @@ const promises: Record<string, Break[] | string> = {
     { from: '(tooDeep ||= depth > 499)', to: 'depth > 499' },
     { from: 'if (!--depth) tooDeep = false', to: '--depth' },
   ],
+  'Two copies of the library share one `Fail`.': [
+    { from: "Symbol.for('tiny.Fail')", to: "Symbol('tiny.Fail')" },
+  ],
   '`pipe` returns whatever your function returns.': [
     {
       from: 'return result instanceof Fail ? result : next(result)',
@@ -69,8 +72,8 @@ const promises: Record<string, Break[] | string> = {
   ],
   'Use `tagged` in recursive unions.': [
     {
-      from: 'return parser ? (parser(input) as Infer<B[keyof B]> | Fail) : reject([key])',
-      to: 'return (parser ? union(...parsers.values())(input) : reject([key])) as any',
+      from: 'parser ? (parser(input)',
+      to: 'parser ? (union(...parsers.values())(input)',
     },
   ],
   'Parsing is synchronous.': 'It says what the library lacks.',
@@ -101,8 +104,7 @@ const promises: Record<string, Break[] | string> = {
 }
 
 export function brokenPromises(read: (file: string) => string) {
-  const [, section] = /^## Behaviour worth knowing\n([\s\S]*?)^## /mu.exec(read('README.md')) ?? []
-  const made = Array.from(section?.matchAll(/^- \*\*([\s\S]+?)\*\*/gmu) ?? [], ([, text]) => text!)
+  const made = Array.from(read('README.md').matchAll(/^- \*\*(.+?)\*\*/gmu), ([, text]) => text!)
   const listed = Object.keys(promises)
   const strays = [
     ...made.filter((promise) => !listed.includes(promise)),
