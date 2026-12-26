@@ -357,19 +357,20 @@ These are all the built-in keys. They will not change without a major version.
 
 |                     |  tiny | Valibot 1.6 | Zod Mini 4.6 | Zod 4.6 |
 | ------------------- | ----: | ----------: | -----------: | ------: |
-| Login form          | 1,000 |       1,568 |        5,506 |  25,174 |
-| Typical API payload | 1,515 |       2,753 |        8,652 |  28,608 |
-| Whole library       | 1,352 |      15,539 |       86,902 |  94,487 |
+| Login form          | 1,010 |       1,568 |        5,506 |  25,174 |
+| Typical API payload | 1,526 |       2,753 |        8,652 |  28,608 |
+| Whole library       | 1,351 |      15,539 |       86,902 |  94,487 |
 
-**Speed** as median time per call, on an i9-13900K with Node 26:
+**Speed** is the median time per call on an i9-13900K with Node 26.
+[Full results](bench/results.json) include the spread across processes and cold starts.
 
 |                      |    tiny | Valibot | Zod, no JIT |     Zod | ArkType |
 | -------------------- | ------: | ------: | ----------: | ------: | ------: |
-| Flat object, 10 keys |  254 ns |  364 ns |      538 ns |   94 ns |   17 ns |
-| Typical API payload  | 1.11 µs | 2.16 µs |     3.00 µs | 1.27 µs |  139 ns |
-| 1,000 objects        | 63.8 µs |  115 µs |      169 µs | 33.5 µs | 4.99 µs |
-| One issue            |  205 ns |  457 ns |     1.58 µs |  969 ns |  250 ns |
-| Building a schema    | 1.45 µs | 1.60 µs |     10.4 µs | 10.5 µs | 5.22 µs |
+| Flat object, 10 keys |  327 ns |  365 ns |      539 ns |   93 ns |   17 ns |
+| Typical API payload  | 1.37 µs | 2.21 µs |     3.03 µs | 1.27 µs |  138 ns |
+| 1,000 objects        | 88.9 µs |  119 µs |      173 µs | 36.1 µs | 4.95 µs |
+| One issue            |  289 ns |  457 ns |     1.57 µs |  969 ns |  252 ns |
+| Building a schema    | 1.46 µs | 1.65 µs |     10.6 µs | 10.6 µs | 5.28 µs |
 
 Zod and ArkType generate code at runtime, which makes them faster on most valid input. A strict Content
 Security Policy forbids that. "Zod, no JIT" is Zod under such a policy. The table does not measure Zod's
