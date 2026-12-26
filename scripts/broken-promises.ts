@@ -61,8 +61,16 @@ const promises: Record<string, Break[] | string> = {
   'Containers nest at most 500 deep.': [
     { from: 'depth > 499', to: 'depth > 500' },
     { from: 'depth > 499', to: 'depth > 498' },
-    { from: '(tooDeep ||= depth > 499)', to: 'depth > 499' },
-    { from: 'if (!--depth) tooDeep = false', to: '--depth' },
+    { from: "&& typeof input === 'object' && input !== null\n", to: '\n' },
+    { from: 'if (tooDeep || overflows > 100)', to: 'if (tooDeep || overflows > 0)' },
+  ],
+  'More than 100 containers that are too deep are always rejected': [
+    { from: 'if (tooDeep || overflows > 100)', to: 'if (tooDeep)' },
+    { from: 'if (tooDeep || overflows > 100)', to: 'if (tooDeep || overflows > 99)' },
+    { from: 'depth < 2 && overflows > 100', to: 'false' },
+    { from: 'depth < 2 && overflows > 100', to: 'depth < 2 && overflows > 99' },
+    { from: 'depth < 2 && overflows > 100', to: 'depth < 2 && overflows > 101' },
+    { from: 'if (!--depth) overflows = 0', to: '--depth' },
   ],
   '`pipe` returns whatever your function returns.': [
     {

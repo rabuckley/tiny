@@ -73,9 +73,19 @@ function interpretObject(
   return verdict(new Map(Object.entries(input)))
 }
 
-/** Leaves out the limits on depth and on issues. */
-export function interpret(schema: Schema, input: unknown, self?: Schema): Verdict {
-  const inner = (part: Schema, value: unknown) => interpret(part, value, self)
+const containers = new Set<Kind>(['array', 'tuple', 'record', 'object'])
+
+/**
+ * Leaves out the limit on issues.
+ *
+ * `room` is how many more containers may nest. Nothing but the schema, the input and `room` may affect
+ * the verdict.
+ */
+export function interpret(schema: Schema, input: unknown, room = Infinity, self?: Schema): Verdict {
+  const inner = (part: Schema, value: unknown) => interpret(part, value, room, self)
+  const child = (part: Schema, value: unknown) => interpret(part, value, room - 1, self)
+  if (room <= 0 && containers.has(schema.kind) && typeof input === 'object' && input !== null)
+    return reject('nested too deeply')
   switch (schema.kind) {
     case 'unknown':
       return input instanceof Fail
@@ -99,7 +109,7 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
     case 'array':
       if (!Array.isArray(input)) return reject('expected array')
       return combine(
-        Array.from(input, (value, i) => [i, inner(schema.item, value)]),
+        Array.from(input, (value, i) => [i, child(schema.item, value)]),
         (values) => values,
       )
     case 'tuple': {
@@ -110,7 +120,7 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
           values: [items.length],
         })
       return combine(
-        items.map((item, i) => [i, inner(item, input[i])]),
+        items.map((item, i) => [i, child(item, input[i])]),
         (values) => values,
       )
     }
@@ -118,7 +128,7 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
       return interpretObject(input, (entries) => {
         const keys = [...entries.keys()]
         return combine(
-          keys.map((key) => [key, inner(schema.value, entries.get(key))]),
+          keys.map((key) => [key, child(schema.value, entries.get(key))]),
           (values) => Object.fromEntries(keys.map((key, i) => [key, values[i]])),
         )
       })
@@ -131,7 +141,7 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
         )
         return combine(
           [
-            ...present.map((f): [string, Verdict] => [f.key, inner(f.schema, entries.get(f.key))]),
+            ...present.map((f): [string, Verdict] => [f.key, child(f.schema, entries.get(f.key))]),
             ...absent.map((f): [string, Verdict] => [f.key, reject('missing key')]),
             ...(schema.strip ? [] : surplus).map((key): [string, Verdict] => [
               key,
@@ -163,9 +173,9 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
         : { ok: false, complaints: verdict.complaints.map((c) => ({ ...c, path: [key] })) }
     }
     case 'recursive':
-      return interpret(schema.body, input, schema)
+      return interpret(schema.body, input, room, schema)
     case 'self':
-      return interpret(self!, input)
+      return interpret(self!, input, room)
     case 'pipe': {
       const first = inner(schema.of, input)
       return first.ok ? inner(schema.next, first.value) : first

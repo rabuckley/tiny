@@ -143,19 +143,24 @@ export const tagged = <const B extends { readonly [tag: string]: Parser<unknown>
 }
 
 let depth = 0
-// Stays set until the outermost container returns. Otherwise each `union` on the way out would descend
-// again with its next member, which takes time exponential in the depth.
-let tooDeep = false
+// How many containers were too deep since the outermost one began. Each `union` on the way out may descend
+// again with its next member, which could take time exponential in the depth, so past 100 the outermost
+// container rejects whatever happens. A sum does not depend on the order of the keys.
+let overflows = 0
 
 const limitDepth =
   <T>(parser: Parser<T>): Parser<T> =>
   (input) => {
-    if ((tooDeep ||= depth > 499)) return fail('nested too deeply')
+    // A primitive contains nothing, so `parser` can say what is wrong with it.
+    const tooDeep = depth > 499 && typeof input === 'object' && input !== null
+    if (tooDeep) overflows++
+    if (tooDeep || overflows > 100) return fail('nested too deeply')
     depth++
     try {
-      return parser(input)
+      const result = parser(input)
+      return depth < 2 && overflows > 100 ? fail('nested too deeply') : result
     } finally {
-      if (!--depth) tooDeep = false
+      if (!--depth) overflows = 0
     }
   }
 

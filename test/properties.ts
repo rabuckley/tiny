@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import * as v from 'valibot'
 import { z } from 'zod'
 import {
+  array,
   Fail,
   object,
   parse,
@@ -39,6 +40,7 @@ export const messagesUnseen = new Set([
   'too long',
   'never',
   'a Fail as input',
+  'nested too deeply',
 ])
 
 function insist(condition: unknown, complaint: string, schema?: Schema): asserts condition {
@@ -80,11 +82,20 @@ const agree = (a: unknown, b: unknown) =>
   a instanceof Fail === b instanceof Fail &&
   (a instanceof Fail ? isDeepStrictEqual(issuesOf(a), issuesOf(b)) : isDeepStrictEqual(a, b))
 
-const matchesModel = ({ schema, input }: Case) => {
-  const result = build(schema)(input)
-  const problem = difference(result, interpret(schema, input))
+const matchesModel = ({ schema, input }: Case, room?: number) => {
+  const parser = build(schema)
+  const result = room === undefined ? parser(input) : inside(500 - room, () => parser(input))
+  const problem = difference(result, interpret(schema, input, room))
   insist(problem === undefined, problem ?? '', schema)
   return result
+}
+
+/** Calls `body` from within that many containers, and returns what it returned. */
+function inside<T>(containers: number, body: () => T): T {
+  if (containers === 0) return body()
+  let result: T
+  array(() => ((result = inside(containers - 1, body)), 0))([0])
+  return result!
 }
 
 function polluted<T>(body: () => T): T {
@@ -125,7 +136,18 @@ export const properties = [
   property(
     'agrees with the model on input unrelated to the schema',
     fc.record({ schema: schemas({ depth: 1 }), input: hostile }),
-    matchesModel,
+    (c) => matchesModel(c),
+  ),
+
+  // The generated inputs nest only a few levels, so run them where few levels are left.
+  property(
+    'agrees with the model close to the limit on depth',
+    fc.tuple(cases({}, 1), fc.integer({ min: 1, max: 3 })),
+    ([c, room]) => {
+      const result = matchesModel(c, room)
+      count('close to the limit', result)
+      for (const { message } of issuesOf(result)) messagesUnseen.delete(message)
+    },
   ),
 
   property('agrees with the model while Object.prototype is polluted', cases({ depth: 2 }), (c) => {

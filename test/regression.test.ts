@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import {
   array,
   Fail,
@@ -122,6 +122,80 @@ test('a union moves on to its next member when one is nested too deeply', () => 
   // The README documents this. Without the limit, `Deep` would accept.
   expect(deepOrOne(nest(501))).toBe(1)
   expect(pipe(deepOrOne, number)(nest(501))).toBe(1)
+})
+
+describe('input that is nested too deeply does not affect what is beside it', () => {
+  const Deep: Parser<unknown> = array((input) => Deep(input))
+  const nest = (depth: number, innermost = ''): unknown =>
+    JSON.parse('['.repeat(depth) + innermost + ']'.repeat(depth))
+
+  test('whatever the order of the keys, once a union has moved on', () => {
+    const parser = object({ a: union(Deep, unknown), b: array(number) })
+    const a = nest(501)
+    expect(parser({ b: [1], a })).toEqual({ a, b: [1] })
+    expect(parser({ a, b: [1] })).toEqual({ a, b: [1] })
+  })
+
+  test('once a function has replaced the Fail', () => {
+    const orNull: Parser<unknown> = (input) => {
+      const result = Deep(input)
+      return result instanceof Fail ? null : result
+    }
+    expect(tuple(orNull, array(number))([nest(501), [1]])).toEqual([null, [1]])
+  })
+
+  test('so a union inside a container can move on to another container', () => {
+    const parser = object({ a: union(Deep, array(unknown)) })
+    expect(parser({ a: nest(501) })).toEqual({ a: nest(501) })
+  })
+
+  test('so only the value at fault has an issue', () => {
+    const result = tuple(Deep, array(number))([nest(501), [1]])
+    expect((result as Fail).issues.map(({ path }) => path[0])).toEqual([0])
+  })
+
+  test('and a primitive inside the 500th container is not too deep', () => {
+    const Numbers: Parser<unknown> = union(
+      array((input) => Numbers(input)),
+      number,
+    )
+    const input = [nest(499, Array(200).fill(1).join()), [1]]
+    expect(tuple(Numbers, array(number))(input)).toEqual(input)
+    expect((Deep(nest(500, '1')) as Fail).issues[0]!.message).toBe('expected array')
+    expect((Deep(nest(500, 'null')) as Fail).issues[0]!.message).toBe('expected array')
+  })
+})
+
+describe('input with more than 100 containers that are too deep', () => {
+  const Deep: Parser<unknown> = array((input) => Deep(input))
+  const parser = object({ a: array(union(Deep, unknown)), b: number })
+  // The two containers outside it make each one too deep by one.
+  const deep: unknown = JSON.parse('['.repeat(499) + ']'.repeat(499))
+  const tooDeep = new Fail([{ message: 'nested too deeply', path: [] }])
+
+  test('is rejected, whatever the order of the keys and whatever a union would accept', () => {
+    const a = Array(100).fill(deep)
+    expect(parser({ a, b: 1 })).toEqual({ a, b: 1 })
+    const more = [...a, deep]
+    expect(parser({ a: more, b: 1 })).toEqual(tooDeep)
+    expect(parser({ b: 1, a: more })).toEqual(tooDeep)
+    // They must not count towards the next input.
+    expect(parser({ a, b: 1 })).toEqual({ a, b: 1 })
+  })
+
+  test('is rejected quickly when it contains itself twice', () => {
+    const cyclic: unknown[] = []
+    cyclic.push(cyclic, cyclic)
+    let calls = 0
+    const Any: Parser<unknown> = union(
+      array((input) => {
+        if (++calls > 100_000) throw new Error('too many calls')
+        return Any(input)
+      }),
+      unknown,
+    )
+    expect(array(Any)([cyclic])).toEqual(tooDeep)
+  })
 })
 
 test('keys named like the members of Object.prototype do not make a large record slow', () => {

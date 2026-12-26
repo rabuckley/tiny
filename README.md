@@ -334,6 +334,9 @@ These are all the built-in keys. They will not change without a major version.
   itself, so that it cannot exhaust the stack. You cannot change the limit. `union` treats this like any
   other rejection and tries its next member. A union with a member that accepts anything, such as
   `unknown`, therefore accepts input that is too deep.
+- **More than 100 containers that are too deep are always rejected** by the outermost container,
+  whatever a `union` inside it would accept, so that trying each member cannot take exponential time.
+  The only issue is then `nested too deeply`, with an empty path.
 - **Use `tagged` in recursive unions.** `union` tries each member in turn, and object members that
   start alike take time exponential in the depth.
 - **The library does not limit your regular expressions.** One that backtracks can take
@@ -347,9 +350,9 @@ These are all the built-in keys. They will not change without a major version.
 
 |                     |  tiny | Valibot 1.6 | Zod Mini 4.6 | Zod 4.6 |
 | ------------------- | ----: | ----------: | -----------: | ------: |
-| Login form          | 1,000 |       1,568 |        5,506 |  25,174 |
-| Typical API payload | 1,515 |       2,753 |        8,652 |  28,608 |
-| Whole library       | 1,352 |      15,539 |       86,902 |  94,487 |
+| Login form          | 1,031 |       1,568 |        5,506 |  25,174 |
+| Typical API payload | 1,547 |       2,753 |        8,652 |  28,608 |
+| Whole library       | 1,384 |      15,539 |       86,902 |  94,487 |
 
 **Speed** as median time per call, on an i9-13900K with Node 26:
 
