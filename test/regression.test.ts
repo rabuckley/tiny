@@ -14,6 +14,7 @@ import {
   tuple,
   union,
   unknown,
+  type Issue,
   type Parser,
 } from '../src/index.ts'
 
@@ -44,6 +45,22 @@ test('elements added mid-parse are not visited', () => {
   expect(tuple(grow, number)(input)).toEqual([0, 1])
   const again = [0, 1]
   expect(array(pipe(number, (n) => (again.length < 50 && again.push(9), n)))(again)).toEqual([0, 1])
+})
+
+test('a union reads only the issues present when each member fails', () => {
+  const first = { message: 'first', path: [] }
+  const issues: Issue[] = []
+  Object.defineProperty(issues, 0, {
+    get() {
+      issues.push({ message: 'late', path: [] })
+      return first
+    },
+  })
+  const parser = union(
+    () => new Fail(issues),
+    () => fail('second'),
+  )
+  expect(parser(0)).toStrictEqual(new Fail([first, { message: 'second', path: [] }]))
 })
 
 test('an issue whose fields are getters keeps them inside a container', () => {

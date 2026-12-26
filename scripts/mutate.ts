@@ -63,7 +63,6 @@ const replacements: [RegExp, ...string[]][] = [
   [/\bcontinue\b/gu, 'break'],
   [/, \.\.\.\w+/gu, ''],
   [/\.\.\.\w+, /gu, ''],
-  [/\.concat\(/gu, '.slice('],
   [/\bhasOwn\((\w+), (\w+)\)/gu, '($2 in $1)'],
   [/keys\.some\(hasOwnProperty, Object\.prototype\)/gu, 'false'],
   [/Number\.isFinite/gu, 'Number.isInteger', '!Number.isNaN'],

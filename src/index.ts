@@ -131,11 +131,13 @@ export const union =
     ...parsers: P & Parsers<T>
   ): Parser<Infer<P[number]>> =>
   (input) => {
-    let issues: readonly Issue[] = []
+    const issues: Issue[] = []
     for (const parser of parsers) {
       const result = parser(input)
       if (!(result instanceof Fail)) return result as Sync<Infer<P[number]>>
-      issues = issues.concat(result.issues)
+      result.issues.forEach((item) => {
+        issues.push(item)
+      })
     }
     return new Fail(issues)
   }
