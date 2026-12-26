@@ -119,7 +119,8 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
         const keys = [...entries.keys()]
         return combine(
           keys.map((key) => [key, inner(schema.value, entries.get(key))]),
-          (values) => Object.fromEntries(keys.map((key, i) => [key, values[i]])),
+          (values) =>
+            Object.setPrototypeOf(Object.fromEntries(keys.map((key, i) => [key, values[i]])), null),
         )
       })
     case 'object':
@@ -138,7 +139,12 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
               reject('unexpected key'),
             ]),
           ],
-          (values) => Object.fromEntries(present.map((f, i) => [f.key, values[i]])),
+          (values) => {
+            const result = Object.fromEntries(present.map((f, i) => [f.key, values[i]]))
+            return schema.fields.some((f) => Object.hasOwn(Object.prototype, f.key))
+              ? Object.setPrototypeOf(result, null)
+              : result
+          },
         )
       })
     case 'union': {

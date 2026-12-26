@@ -55,7 +55,12 @@ literal({})
 
 outputOf(array(string)).is<string[]>()
 outputOf(array(array(union(string, number)))).is<(string | number)[][]>()
-outputOf(record(number)).is<Record<string, number>>()
+const dictionary = parse(record(number), input)
+dictionary satisfies Record<string, number>
+dictionary.toString satisfies number | undefined
+dictionary.constructor satisfies number | undefined
+// @ts-expect-error even standard method names are optional data in a dictionary
+dictionary.toString()
 outputOf(tuple(string, number)).is<[string, number]>()
 outputOf(tuple()).is<[]>()
 outputOf(union()).is<never>()

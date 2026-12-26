@@ -159,12 +159,43 @@ test('an inherited read-only property, as when Object.prototype is frozen, does 
   expect(Object.entries(result as object)).toEqual([['toString', 'x']])
 })
 
-test('an inherited setter does not swallow a key', () => {
-  let result: unknown
-  withInherited('foo', { get: () => 0, set: () => {} }, () => {
-    result = object({ foo: number })({ foo: 1 })
+test.each([
+  { get: () => 0, set: () => {} },
+  { value: 0, writable: false },
+])('a parser handles inherited properties added and removed between calls (%#)', (descriptor) => {
+  const parser = object({ foo: number })
+  const input = { foo: 1 }
+  expect(Object.getPrototypeOf(parse(parser, input))).toBe(Object.prototype)
+  withInherited('foo', descriptor, () => {
+    const result = parse(parser, input)
+    expect(Object.getPrototypeOf(result)).toBeNull()
+    expect(Object.entries(result)).toEqual([['foo', 1]])
   })
-  expect(Object.entries(result as object)).toEqual([['foo', 1]])
+  expect(Object.getPrototypeOf(parse(parser, input))).toBe(Object.prototype)
+})
+
+test('a later replacement of hasOwnProperty cannot change which keys are parsed', () => {
+  const parser = object({ hasOwnProperty: number, id: number })
+  let result: unknown
+  withInherited('hasOwnProperty', { value: () => false }, () => {
+    result = parser({ hasOwnProperty: 1, id: 2 })
+  })
+  expect(result).toStrictEqual({ __proto__: null, hasOwnProperty: 1, id: 2 })
+})
+
+test('an inherited key added during parsing cannot satisfy a missing field', () => {
+  const parser = object({ a: number, late: number })
+  try {
+    const input = {
+      get a() {
+        Object.defineProperty(Object.prototype, 'late', { value: 1, configurable: true })
+        return 2
+      },
+    }
+    expect(parser(input)).toEqual(fail('missing key', ['late']))
+  } finally {
+    delete (Object.prototype as { late?: number }).late
+  }
 })
 
 test('a failure from another installed copy of the library is still a failure', async () => {

@@ -124,20 +124,34 @@ export const union =
     return new Fail(issues)
   }
 
+type Named<T> = { readonly [key: string]: T; readonly [key: symbol]: never }
+
+// oxlint-disable-next-line typescript/unbound-method -- both call and some supply the receiver
+const hasOwnProperty = Object.prototype.hasOwnProperty
+// V8 optimises hasOwnProperty inside `for in` more readily than Object.hasOwn.
+const hasOwn = (input: object, key: string) => hasOwnProperty.call(input, key)
+
+// TypeScript sees all declared keys regardless of enumerability.
+const names = (shape: object) =>
+  Reflect.ownKeys(shape).map((key) => {
+    if (typeof key !== 'string') throw new TypeError('expected string key')
+    return key
+  })
+
 /**
  * Runs the branch named by the input's own `key` property. The branch parses the whole input, so a
  * strict `object` must declare `key` too.
  */
-export const tagged = <const B extends { readonly [tag: string]: Parser<unknown> }>(
+export const tagged = <const B extends Named<Parser<unknown>>>(
   key: string,
   branches: B,
 ): Parser<Infer<B[keyof B]>> => {
-  const parsers = new Map<unknown, Parser<unknown>>(Object.entries(branches))
-  const reject = failOneOf(Object.keys(branches))
+  const tags = names(branches)
+  const parsers = new Map<unknown, Parser<unknown>>()
+  for (const tag of tags) parsers.set(tag, branches[tag]!)
+  const reject = failOneOf(tags)
   return (input) => {
-    const parser = parsers.get(
-      Object.hasOwn(new Object(input), key) && (input as Record<string, unknown>)[key],
-    )
+    const parser = parsers.get(hasOwn(input ?? {}, key) && (input as Record<string, unknown>)[key])
     return parser ? (parser(input) as Infer<B[keyof B]> | Fail) : reject([key])
   }
 }
@@ -222,7 +236,7 @@ export type Optional<T> = { readonly optional: Parser<T> }
 /** Lets an `object` key be absent. If the key is present, `parser` must accept it, even `undefined`. */
 export const optional = <T>(parser: Parser<T>): Optional<T> => ({ optional: parser })
 
-export type Shape = { readonly [key: string]: Parser<unknown> | Optional<unknown> }
+export type Shape = Named<Parser<unknown> | Optional<unknown>>
 
 type Field<F> = F extends Parser<unknown> ? Infer<F> : F extends Optional<infer T> ? T : never
 
@@ -230,12 +244,19 @@ type OptionalKey<S> = {
   [K in keyof S]-?: [Exclude<S[K], Parser<unknown>>] extends [never] ? never : K
 }[keyof S]
 
+// TypeScript assumes Object methods are callable even on dictionaries without a prototype.
+type Methods = keyof typeof Object.prototype
+type Inherited = Methods | '__proto__' | `__${'define' | 'lookup'}${'Getter' | 'Setter'}__`
+type ShapeOutput<O> = [Extract<keyof O, Inherited>] extends [never]
+  ? O
+  : O & Partial<Record<Exclude<Methods, keyof O>, never>>
+
 export type InferShape<S extends Shape> = {
   -readonly [K in Exclude<keyof S, OptionalKey<S>>]: Field<S[K]>
 } & {
   -readonly [K in OptionalKey<S>]?: Field<S[K]>
 } extends infer O
-  ? { [K in keyof O]: O[K] }
+  ? ShapeOutput<{ [K in keyof O]: O[K] }>
   : never
 
 /**
@@ -249,53 +270,50 @@ export const object = <const S extends Shape>(
   unknownKeys?: 'strip',
 ): Parser<InferShape<S>> => plainObject(shape, unknownKeys) as Parser<InferShape<S>>
 
-/** Accepts the same plain objects as `object`, with any keys. */
-export const record = <T>(parser: Parser<T>): Parser<Record<string, T>> =>
-  plainObject({}, parser) as Parser<Record<string, T>>
+type Dictionary<T> = Record<string, T> & Partial<Record<Methods, T>>
+
+/** Accepts any keys and returns a dictionary with no inherited properties. */
+export const record = <T>(parser: Parser<T>): Parser<Dictionary<T>> =>
+  plainObject({}, parser) as Parser<Dictionary<T>>
 
 const plainObject = (shape: Shape, unknownKeys?: 'strip' | Parser<unknown>): Parser<object> => {
   const parsers = new Map<string, Parser<unknown>>()
   const required: string[] = []
-  const keys = Object.keys(shape)
+  const keys = names(shape)
   for (const key of keys) {
-    const field = shape[key]!
+    let field = shape[key]!
     if (typeof field === 'function') required.push(key)
-    parsers.set(key, typeof field === 'function' ? field : field.optional)
+    else field = field.optional
+    parsers.set(key, field)
   }
-  // `key in output` is slow, so skip it when no key can be an inherited name.
-  const mayInherit = typeof unknownKeys === 'function' || keys.some((key) => key in {})
 
   return limitDepth((input) => {
     if (typeof input !== 'object' || !input || Array.isArray(input)) return fail('expected object')
     const prototype = Object.getPrototypeOf(input) as object | null
     if (prototype && Object.getPrototypeOf(prototype) !== null) return fail('expected plain object')
 
-    const output: Record<string, unknown> = {}
+    // A missing key must read as undefined, even when its name is inherited.
+    const output: Record<string, unknown> =
+      // oxlint-disable-next-line unicorn/no-array-callback-reference -- hasOwnProperty takes only the key
+      typeof unknownKeys === 'function' || keys.some(hasOwnProperty, Object.prototype)
+        ? { __proto__: null }
+        : {}
     let issues: Issue[] | undefined
-    let known = 0
+    let parsed = 0
     for (const key in input) {
-      // Inside `for in`, V8 runs this faster than `Object.hasOwn`.
-      if (!Object.prototype.hasOwnProperty.call(input, key)) continue
-      const declared = parsers.get(key)
-      if (declared) known++
-      const rule = declared ?? unknownKeys
+      if (!hasOwn(input, key)) continue
+      const rule = parsers.get(key) ?? unknownKeys
       if (typeof rule === 'function') {
+        parsed++
         const result = rule((input as typeof output)[key])
         if (result instanceof Fail) issues = addIssues(issues, key, result)
         // Even a `Fail` is stored, or the key would also be reported as missing.
-        if (mayInherit && key in output)
-          Object.defineProperty(output, key, {
-            value: result,
-            writable: true,
-            enumerable: true,
-            configurable: true,
-          })
-        else output[key] = result
+        output[key] = result
       } else if (!rule) issues = addIssues(issues, key, fail('unexpected key'))
     }
-    if (known < keys.length)
+    if (parsed < keys.length)
       for (const key of required)
-        if (!Object.hasOwn(output, key)) issues = addIssues(issues, key, fail('missing key'))
+        if (!hasOwn(output, key)) issues = addIssues(issues, key, fail('missing key'))
     return issues ? new Fail(issues) : output
   })
 }

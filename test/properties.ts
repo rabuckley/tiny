@@ -4,7 +4,9 @@ import * as v from 'valibot'
 import { z } from 'zod'
 import {
   Fail,
+  number,
   object,
+  optional,
   parse,
   pipe,
   record,
@@ -208,10 +210,44 @@ export const properties = [
         'a required key is absent',
         schema,
       )
+      for (const { key } of schema.fields)
+        if (!keys.includes(key))
+          insist(
+            Reflect.get(result as object, key) === undefined,
+            'an absent key has a value',
+            schema,
+          )
+    },
+  ),
+
+  property(
+    'the enumerability of a declared field never affects validation',
+    fc.tuple(fc.string(), fc.boolean(), fc.boolean(), fc.oneof(fc.integer(), hostile)),
+    ([key, required, present, value]) => {
+      const field = required ? number : optional(number)
+      const visible = { [key]: field }
+      const hidden = Object.defineProperty({ ...visible }, key, { enumerable: false })
+      const input = present ? { [key]: value } : {}
       insist(
-        Object.getPrototypeOf(result) === Object.prototype,
-        'the output is not a plain object',
-        schema,
+        agree(object(visible)(input), object(hidden)(input)),
+        'a hidden field changed the result',
+      )
+    },
+  ),
+
+  property(
+    'record lookups return only parsed values or undefined',
+    fc.tuple(
+      fc.dictionary(fc.string(), fc.integer()),
+      fc.constantFrom(...Object.getOwnPropertyNames(Object.prototype)),
+      fc.boolean(),
+    ),
+    ([entries, key, present]) => {
+      const input = { ...entries, ...(present && { [key]: 42 }) }
+      const result = parse(record(number), input)
+      insist(
+        result[key] === Object.getOwnPropertyDescriptor(input, key)?.value,
+        'record leaked a value',
       )
     },
   ),

@@ -55,13 +55,15 @@ export declare const check: {
  * the depth. Use `tagged` for those.
  */
 export declare const union: <P extends readonly Parser<unknown>[]>(...parsers: P) => Parser<Infer<P[number]>>;
+type Named<T> = {
+    readonly [key: string]: T;
+    readonly [key: symbol]: never;
+};
 /**
  * Runs the branch named by the input's own `key` property. The branch parses the whole input, so a
  * strict `object` must declare `key` too.
  */
-export declare const tagged: <const B extends {
-    readonly [tag: string]: Parser<unknown>;
-}>(key: string, branches: B) => Parser<Infer<B[keyof B]>>;
+export declare const tagged: <const B extends Named<Parser<unknown>>>(key: string, branches: B) => Parser<Infer<B[keyof B]>>;
 export declare const array: <T>(parser: Parser<T>) => Parser<T[]>;
 export type InferTuple<P extends readonly Parser<unknown>[]> = {
     -readonly [I in keyof P]: Infer<P[I]>;
@@ -72,20 +74,21 @@ export type Optional<T> = {
 };
 /** Lets an `object` key be absent. If the key is present, `parser` must accept it, even `undefined`. */
 export declare const optional: <T>(parser: Parser<T>) => Optional<T>;
-export type Shape = {
-    readonly [key: string]: Parser<unknown> | Optional<unknown>;
-};
+export type Shape = Named<Parser<unknown> | Optional<unknown>>;
 type Field<F> = F extends Parser<unknown> ? Infer<F> : F extends Optional<infer T> ? T : never;
 type OptionalKey<S> = {
     [K in keyof S]-?: [Exclude<S[K], Parser<unknown>>] extends [never] ? never : K;
 }[keyof S];
+type Methods = keyof typeof Object.prototype;
+type Inherited = Methods | '__proto__' | `__${'define' | 'lookup'}${'Getter' | 'Setter'}__`;
+type ShapeOutput<O> = [Extract<keyof O, Inherited>] extends [never] ? O : O & Partial<Record<Exclude<Methods, keyof O>, never>>;
 export type InferShape<S extends Shape> = {
     -readonly [K in Exclude<keyof S, OptionalKey<S>>]: Field<S[K]>;
 } & {
     -readonly [K in OptionalKey<S>]?: Field<S[K]>;
-} extends infer O ? {
+} extends infer O ? ShapeOutput<{
     [K in keyof O]: O[K];
-} : never;
+}> : never;
 /**
  * Rejects unknown keys, or drops them if `unknownKeys` is `'strip'`. Reads only own enumerable string
  * keys, and returns a new object.
@@ -93,7 +96,8 @@ export type InferShape<S extends Shape> = {
  * Rejects any object whose prototype has its own prototype, such as a `Map`, `Date` or class instance.
  */
 export declare const object: <const S extends Shape>(shape: S, unknownKeys?: 'strip') => Parser<InferShape<S>>;
-/** Accepts the same plain objects as `object`, with any keys. */
-export declare const record: <T>(parser: Parser<T>) => Parser<Record<string, T>>;
+type Dictionary<T> = Record<string, T> & Partial<Record<Methods, T>>;
+/** Accepts any keys and returns a dictionary with no inherited properties. */
+export declare const record: <T>(parser: Parser<T>) => Parser<Dictionary<T>>;
 /** Throws a `TypeError` that lists the issues and has the `Fail` as its `cause`. */
 export declare const parse: <T>(parser: Parser<T>, input: unknown) => T;

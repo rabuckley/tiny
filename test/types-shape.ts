@@ -3,6 +3,7 @@ import {
   object,
   optional,
   string,
+  tagged,
   type Infer,
   type Optional,
   type Parser,
@@ -30,3 +31,20 @@ check<Equal<Infer<typeof both>, { a: string }>>()
 
 const plain = object({ a: string, b: optional(number) })
 check<Equal<Infer<typeof plain>, { a: string; b?: number }>>()
+
+const key = Symbol('key')
+// @ts-expect-error A symbol can never be read from the input.
+object({ [key]: number })
+const mixed = { a: string, [key]: optional(string) }
+// @ts-expect-error Optional symbols cannot be declared through a variable either.
+object(mixed, 'strip')
+// @ts-expect-error Only strings can select a branch.
+tagged('kind', { [key]: number })
+const numeric = object({ 0: number, 1: optional(string) })
+check<Equal<Infer<typeof numeric>, { 0: number; 1?: string }>>()
+
+const shadowed = object({ toString: optional(number) })
+declare const value: Infer<typeof shadowed>
+value.toString?.toFixed(0)
+// @ts-expect-error this object has no inherited methods
+value.valueOf()

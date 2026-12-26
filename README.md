@@ -71,7 +71,7 @@ The error that `parse` throws has the `Fail` as its `cause`.
 | ----------------------------------------- | ------------------------------------------------------ |
 | `string` `boolean`                        |                                                        |
 | `number`                                  | any number but `NaN` and the infinities                |
-| `unknown`                                 | anything                                               |
+| `unknown`                                 | anything except a `Fail`                               |
 | `literal('a', 1, null)`                   | one of the values given                                |
 | [`object({ … })`](#objects)               | an object with exactly these keys                      |
 | [`optional(schema)`](#objects)            | a key of an `object` that may be absent                |
@@ -95,6 +95,14 @@ The error that `parse` throws has the `Fail` as its `cause`.
 ### Objects
 
 `object` rejects unknown keys unless you pass `'strip'`, which drops them.
+
+Use string keys in shapes and in `tagged` branch tables. Both read all own string keys, including
+non-enumerable declarations. A symbol key is a TypeScript error and throws a `TypeError` when
+constructing the schema in JavaScript.
+
+`record` returns a dictionary with a null prototype. So does `object` when a declared key is
+inherited from `Object.prototype`. This keeps absent keys such as `toString` and `constructor`
+from returning functions. Use `Object.hasOwn(result, key)` to test for a key.
 
 ```ts
 import { number, object, optional, pipe, string } from '@rabuckley/tiny'
@@ -309,7 +317,8 @@ These are all the built-in keys. They will not change without a major version.
 - **Plain objects only.** `object` and `record` reject `Map`, `Date` and class instances. They also
   reject `process.env`, so pass `{ ...process.env }`.
 - **Results are new objects.** `object`, `record`, `array` and `tuple` copy, and never change their
-  input. They ignore symbol and non-enumerable keys, and read holes in arrays as `undefined`.
+  input. Objects and records ignore symbol and non-enumerable input keys. Arrays and tuples read
+  by index, including holes as `undefined`.
 - **In a shape, write `['__proto__']: string`.** Without the brackets JavaScript sets the prototype.
 - **Two copies of the library share one `Fail`.** `instanceof Fail` works on a result from either.
 
@@ -321,7 +330,8 @@ These are all the built-in keys. They will not change without a major version.
   returns a promise. A `pipe` whose function returns a promise compiles, but its result is not a schema,
   so TypeScript rejects any use of it.
 - **Your functions should be pure.** The library does not guarantee how often, or in what
-  order, it calls them.
+  order, it calls them. Parsers and input getters must leave prototypes unchanged during a call.
+  The parser checks for inherited names before it reads the input values.
 - **The library does not catch exceptions.** If your function or a getter in the input throws,
   so does the schema. You do not get a `Fail`.
 

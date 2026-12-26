@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'
+import { Assert, type AssertStrict } from 'node:assert'
 import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
@@ -6,6 +6,7 @@ import { build } from 'esbuild'
 import { samples } from '../bench/fixtures/samples.ts'
 
 const GZIP_BUDGET = 1352
+const assert: AssertStrict = new Assert({ strict: true, skipPrototype: true })
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const libraries = ['tiny', 'valibot', 'zod-mini', 'zod'] as const

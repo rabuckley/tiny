@@ -25,20 +25,17 @@ const WORKERS = 6
 const alwaysLooks =
   'The missing-key search runs when it need not, and finds nothing. Only speed changes.'
 
-const alwaysDefines = 'Defining a key that could have been assigned gives the same object, slowly.'
-
 const equivalent: Record<string, string> = {
   'issues → (removed)': 'The constructor assigns the property whether or not it is declared.',
   'issues.length * (path.length > 0 ? path.length * 9 + String(key).length : 0) < 1e4 → issues.length * (path.length > 0 ? path.length * 9 + String(key).length : 1) < 1e4':
     'At 1 each, the 100 issues there may be cannot add up to 10,000.',
-  'if (!Object.prototype.hasOwnProperty.call(input, key)) continue → if (!Object.prototype.hasOwnProperty.call(input, key)) break':
+  'if (!hasOwn(input, key)) continue → if (!hasOwn(input, key)) break':
     '`for in` visits every own key before any inherited one, so nothing is left to skip.',
-  'if (mayInherit && key in output) → if (true)': alwaysDefines,
-  'if (mayInherit && key in output) → if (mayInherit || key in output)': alwaysDefines,
-  'if (declared) known++ → if (declared) known--': alwaysLooks,
-  'if (declared) known++ → if (false) known++': alwaysLooks,
-  'if (known < keys.length) → if (known <= keys.length)': alwaysLooks,
-  'if (known < keys.length) → if (true)': alwaysLooks,
+  'parsed++ → parsed--': alwaysLooks,
+  'parsed++ → (removed)': alwaysLooks,
+  'if (parsed < keys.length) → if (parsed <= keys.length)': alwaysLooks,
+  'if (parsed < keys.length) → if (true)': alwaysLooks,
+  'if (parsed < keys.length) → (removed)': alwaysLooks,
 }
 
 type Mutant = {
@@ -67,8 +64,8 @@ const replacements: [RegExp, ...string[]][] = [
   [/, \.\.\.\w+/gu, ''],
   [/\.\.\.\w+, /gu, ''],
   [/\.concat\(/gu, '.slice('],
-  [/Object\.prototype\.hasOwnProperty\.call\((\w+), (\w+)\)/gu, '($2 in $1)'],
-  [/Object\.hasOwn\((\w+), (\w+)\)/gu, '($2 in $1)'],
+  [/\bhasOwn\((\w+), (\w+)\)/gu, '($2 in $1)'],
+  [/keys\.some\(hasOwnProperty, Object\.prototype\)/gu, 'false'],
   [/Number\.isFinite/gu, 'Number.isInteger', '!Number.isNaN'],
   [/Array\.isArray\(/gu, 'Boolean('],
 ]

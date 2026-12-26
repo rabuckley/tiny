@@ -323,7 +323,20 @@ describe('object keys', () => {
   test('ignores symbol and non-enumerable keys in the input', () => {
     const input = Object.defineProperty({ a: 1, [Symbol('s')]: 1 }, 'hidden', { value: 1 })
     expect(object({ a: number })(input)).toStrictEqual({ a: 1 })
-    expect(record(number)(input)).toStrictEqual({ a: 1 })
+    expect(record(number)(input)).toStrictEqual({ __proto__: null, a: 1 })
+  })
+
+  test('rejects symbol keys in the shape when called from JavaScript', () => {
+    const shape: Record<string, Parser<unknown>> = { name: string, [Symbol('id')]: number }
+    expect(() => object(shape)).toThrow(new TypeError('expected string key'))
+  })
+
+  test('declared string keys are checked even if hidden on the shape', () => {
+    const shape = Object.defineProperty({ id: number }, 'id', { enumerable: false })
+    const parser = object(shape)
+    expect(issuesOf(parser({}))).toStrictEqual([issue('missing key', 'id')])
+    expect(issuesOf(parser({ id: 'x' }))).toStrictEqual([issue('expected number', 'id')])
+    expect(parse(parser, { id: 1 }).id).toBe(1)
   })
 
   test('changing the shape afterwards does not change the parser', () => {
@@ -336,8 +349,12 @@ describe('object keys', () => {
 
 describe('record', () => {
   test('accepts any keys and parses every value', () => {
-    expect(record(pipe(string, Number))({ a: '1', b: '2' })).toStrictEqual({ a: 1, b: 2 })
-    expect(record(string)({})).toStrictEqual({})
+    expect(record(pipe(string, Number))({ a: '1', b: '2' })).toStrictEqual({
+      __proto__: null,
+      a: 1,
+      b: 2,
+    })
+    expect(record(string)({})).toStrictEqual({ __proto__: null })
   })
 
   test('reports every bad value at its key', () => {
@@ -377,18 +394,19 @@ describe('which objects count as plain', () => {
       expect(issuesOf(parser(input))).toStrictEqual([issue('expected plain object')])
   })
 
-  test.each(parsers)('%s accepts null-prototype and cross-realm objects', (_, parser) => {
+  test.each(parsers)('%s accepts null-prototype and cross-realm objects', (kind, parser) => {
     const nullPrototype = Object.assign(Object.create(null), { a: 1 })
-    expect(parser(nullPrototype)).toStrictEqual({ a: 1 })
-    expect(parser(runInNewContext('({ a: 1 })'))).toStrictEqual({ a: 1 })
-    expect(parser(runInNewContext('Object.assign(Object.create(null), { a: 1 })'))).toStrictEqual({
-      a: 1,
-    })
+    const expected = kind === 'record' ? nullPrototype : { a: 1 }
+    expect(parser(nullPrototype)).toStrictEqual(expected)
+    expect(parser(runInNewContext('({ a: 1 })'))).toStrictEqual(expected)
+    expect(parser(runInNewContext('Object.assign(Object.create(null), { a: 1 })'))).toStrictEqual(
+      expected,
+    )
   })
 })
 
 describe('keys that also exist on Object.prototype', () => {
-  const names = ['__proto__', 'constructor', 'toString', 'hasOwnProperty']
+  const names = Object.getOwnPropertyNames(Object.prototype)
 
   test.each(names)('%s is an ordinary key in a shape', (name) => {
     const parser = object({ [name]: number, other: number })
@@ -397,7 +415,7 @@ describe('keys that also exist on Object.prototype', () => {
       [name, 1],
       ['other', 2],
     ])
-    expect(Object.getPrototypeOf(result)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(result)).toBeNull()
 
     expect(issuesOf(parser({ other: 2 }))).toStrictEqual([issue('missing key', name)])
     expect(issuesOf(parser(json(`{ "${name}": {}, "other": 2 }`)))).toStrictEqual([
@@ -406,7 +424,11 @@ describe('keys that also exist on Object.prototype', () => {
   })
 
   test.each(names)('%s is an ordinary optional key in a shape', (name) => {
-    expect(Object.keys(object({ [name]: optional(number) })({}))).toEqual([])
+    const parser = object({ [name]: optional(number) })
+    const result = parse(parser, {})
+    expect(Object.keys(result)).toEqual([])
+    expect(result[name]).toBeUndefined()
+    expect(parse(parser, { [name]: 42 })[name]).toBe(42)
   })
 
   test.each(names)('%s is an ordinary unexpected key in the input', (name) => {
@@ -419,6 +441,7 @@ describe('keys that also exist on Object.prototype', () => {
   })
 
   test.each(names)('%s is an ordinary key in a record', (name) => {
+    expect(parse(record(number), {})[name]).toBeUndefined()
     const input = json(`{ "a": 1, "${name}": { "admin": true }, "b": 2 }`)
     const result = record(unknown)(input) as object
     expect(Object.entries(result)).toEqual([
@@ -426,7 +449,7 @@ describe('keys that also exist on Object.prototype', () => {
       [name, { admin: true }],
       ['b', 2],
     ])
-    expect(Object.getPrototypeOf(result)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(result)).toBeNull()
   })
 })
 
@@ -441,12 +464,14 @@ describe('polluted Object.prototype', () => {
   })
 
   test('an inherited key is neither unexpected nor copied', () => {
-    const results = withPollutedPrototype('polluted', 1, () => [
-      object({ a: number })({ a: 1 }),
-      object({ a: number, polluted: optional(string) })({ a: 1 }),
-      record(number)({ a: 1 }),
-    ])
-    for (const result of results) expect(result).toStrictEqual({ a: 1 })
+    const parser = object({ a: number, polluted: optional(string) })
+    withPollutedPrototype('polluted', 1, () => {
+      expect(object({ a: number })({ a: 1 })).toStrictEqual({ a: 1 })
+      const result = parse(parser, { a: 1 })
+      expect(result.polluted).toBeUndefined()
+      expect(result).toStrictEqual({ __proto__: null, a: 1 })
+      expect(record(number)({ a: 1 })).toStrictEqual({ __proto__: null, a: 1 })
+    })
   })
 
   test('an inherited parser does not make an unknown key acceptable', () => {
@@ -515,7 +540,7 @@ test('input is never mutated, and its containers never appear in the output', ()
   expect(result).toStrictEqual({
     list: [{ a: 1 }],
     pair: [{ a: 1 }],
-    dictionary: { item: { a: 1 } },
+    dictionary: { __proto__: null, item: { a: 1 } },
   })
   const inputs: unknown[] = [item, list, dictionary, input]
   for (const container of [

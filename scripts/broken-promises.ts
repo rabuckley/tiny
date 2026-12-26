@@ -20,8 +20,8 @@ const promises: Record<string, Break[] | string> = {
   ],
   'An optional key is absent, not `undefined`.': [
     {
-      from: 'const rule = declared ?? unknownKeys\n',
-      to: `const rule = declared ?? unknownKeys
+      from: 'const rule = parsers.get(key) ?? unknownKeys\n',
+      to: `const rule = parsers.get(key) ?? unknownKeys
       if ((input as any)[key] === undefined && parsers.has(key) && !required.includes(key)) continue\n`,
     },
   ],
@@ -97,8 +97,8 @@ const promises: Record<string, Break[] | string> = {
   ],
   "In a shape, write `['__proto__']: string`.": [
     {
-      from: 'const field = shape[key]!\n',
-      to: "const field = shape[key]!\n    if (key === '__proto__') continue\n",
+      from: 'let field = shape[key]!\n',
+      to: "let field = shape[key]!\n    if (key === '__proto__') continue\n",
     },
   ],
 }

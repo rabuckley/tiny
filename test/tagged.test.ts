@@ -26,6 +26,19 @@ describe('tagged', () => {
     expect(shape({ type: 'square', side: 2 })).toEqual({ type: 'square', side: 2 })
   })
 
+  test('hidden branch names are usable and included in the list of choices', () => {
+    const branches = Object.defineProperty({ circle, square }, 'square', { enumerable: false })
+    const parser = tagged('type', branches)
+    const input = { type: 'square', side: 2 }
+    expect(parser(input)).toEqual(input)
+    expect((parser({}) as Fail).issues[0]?.values).toEqual(['circle', 'square'])
+  })
+
+  test('a branch cannot have a symbol for a name', () => {
+    const branches: Record<string, Parser<unknown>> = { circle, [Symbol('square')]: square }
+    expect(() => tagged('type', branches)).toThrow(TypeError)
+  })
+
   test('reports only the issues of that parser', () => {
     expect(shape({ type: 'circle', radius: 'x' })).toEqual(
       new Fail([{ message: 'expected number', path: ['radius'] }]),

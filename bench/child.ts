@@ -31,7 +31,8 @@ const verify = (adapter: Adapter, validate: Validate, { inputs, expect, rejects 
       assert.equal('issues' in result ? result.issues.length : 0, expect.issues)
     else
       assert.ok(
-        'value' in result && isDeepStrictEqual(result.value, expect.value(input)),
+        'value' in result &&
+          isDeepStrictEqual(result.value, expect.value(input), { skipPrototype: true }),
         `wrong result for ${JSON.stringify(input).slice(0, 200)}: ${JSON.stringify(result).slice(0, 200)}`,
       )
   }
