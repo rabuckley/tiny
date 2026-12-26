@@ -158,7 +158,7 @@ const limitDepth =
     depth++
     try {
       const result = parser(input)
-      return depth < 2 && overflows > 100 ? fail('nested too deeply') : result
+      return depth === 1 && overflows > 100 ? fail('nested too deeply') : result
     } finally {
       if (!--depth) overflows = 0
     }

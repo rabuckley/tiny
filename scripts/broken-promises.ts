@@ -67,9 +67,9 @@ const promises: Record<string, Break[] | string> = {
   'More than 100 containers that are too deep are always rejected': [
     { from: 'if (tooDeep || overflows > 100)', to: 'if (tooDeep)' },
     { from: 'if (tooDeep || overflows > 100)', to: 'if (tooDeep || overflows > 99)' },
-    { from: 'depth < 2 && overflows > 100', to: 'false' },
-    { from: 'depth < 2 && overflows > 100', to: 'depth < 2 && overflows > 99' },
-    { from: 'depth < 2 && overflows > 100', to: 'depth < 2 && overflows > 101' },
+    { from: 'depth === 1 && overflows > 100', to: 'false' },
+    { from: 'depth === 1 && overflows > 100', to: 'depth === 1 && overflows > 99' },
+    { from: 'depth === 1 && overflows > 100', to: 'depth === 1 && overflows > 101' },
     { from: 'if (!--depth) overflows = 0', to: '--depth' },
   ],
   '`pipe` returns whatever your function returns.': [

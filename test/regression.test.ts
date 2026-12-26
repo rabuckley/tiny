@@ -183,6 +183,14 @@ describe('input with more than 100 containers that are too deep', () => {
     expect(parser({ a, b: 1 })).toEqual({ a, b: 1 })
   })
 
+  test('but 100 are allowed even in the first input that a program parses', async () => {
+    vi.resetModules()
+    const fresh = await import('../src/index.ts')
+    const Fresh: Parser<unknown> = fresh.array((input) => Fresh(input))
+    const input = [Array(100).fill(deep)]
+    expect(fresh.array(fresh.array(fresh.union(Fresh, fresh.unknown)))(input)).toEqual(input)
+  })
+
   test('is rejected quickly when it contains itself twice', () => {
     const cyclic: unknown[] = []
     cyclic.push(cyclic, cyclic)

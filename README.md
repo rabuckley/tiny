@@ -351,8 +351,8 @@ These are all the built-in keys. They will not change without a major version.
 |                     |  tiny | Valibot 1.6 | Zod Mini 4.6 | Zod 4.6 |
 | ------------------- | ----: | ----------: | -----------: | ------: |
 | Login form          | 1,031 |       1,568 |        5,506 |  25,174 |
-| Typical API payload | 1,547 |       2,753 |        8,652 |  28,608 |
-| Whole library       | 1,384 |      15,539 |       86,902 |  94,487 |
+| Typical API payload | 1,548 |       2,753 |        8,652 |  28,608 |
+| Whole library       | 1,385 |      15,539 |       86,902 |  94,487 |
 
 **Speed** as median time per call, on an i9-13900K with Node 26:
 
