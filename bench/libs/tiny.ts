@@ -1,10 +1,10 @@
 import {
   array,
   boolean,
-  Fail,
   literal,
   number,
   object,
+  type Result,
   string,
   tagged,
   union,
@@ -77,5 +77,8 @@ export const adapter: Adapter = {
       tags: array(string),
       contact: union(string, number),
     }),
-  read: (result) => (result instanceof Fail ? { issues: result.issues } : { value: result }),
+  read: (result) => {
+    const parsed = result as Result
+    return parsed.issues ? parsed : { value: parsed.value }
+  },
 }

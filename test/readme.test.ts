@@ -41,10 +41,7 @@ test('the examples in the README compile and run', () => {
       }),
     )
     run(join(root, 'node_modules/typescript/bin/tsc'), '-p', directory)
-    // Node cannot resolve the './index.js' that standard.ts imports, because only dist has that file.
-    const outputs = files
-      .filter((_, i) => !examples[i]![1]!.includes('/standard'))
-      .map((file) => run(file))
+    const outputs = files.map((file) => run(file))
     expect(outputs[0]).toContain("message: 'expected email', path: [ 'email' ]")
   } finally {
     rmSync(directory, { recursive: true, force: true })
@@ -63,10 +60,10 @@ test('the README shows messages that a form library has joined', () => {
 const shown = (...parsers: Parser<unknown>[]) =>
   show(
     parsers
-      .flatMap((parser) => (keyed(parser)(0) as Fail).issues.map((issue) => issue.message))
+      .flatMap((parser) => keyed(parser)(0).issues!.map((issue) => issue.message))
       .join('\n'),
   )
-const missing: Parser<unknown> = () => new Fail([{ message: 'missing key', path: [] }])
+const missing: Parser<unknown> = () => ({ issues: [{ message: 'missing key', path: [] }] })
 console.log(
   'shown: ' +
     JSON.stringify([

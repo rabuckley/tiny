@@ -1,13 +1,11 @@
 import {
   array,
   boolean,
-  Fail,
-  fail,
+  check as refine,
   literal,
   number,
   object,
   optional,
-  pipe,
   record,
   string,
   tagged,
@@ -17,12 +15,10 @@ import {
 const pattern =
   /^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/u
 
-const email = pipe(string, (s) => (pattern.test(s) ? s : fail('expected email')))
-const id = pipe(number, (n) => (Number.isSafeInteger(n) ? n : fail('expected integer')))
+const email = refine(string, (s) => pattern.test(s), 'expected email')
+const id = refine(number, Number.isSafeInteger, 'expected integer')
 const text = (max: number) =>
-  pipe(string, (s) =>
-    s.length > 0 && s.length <= max ? s : fail(`expected 1 to ${max} characters`),
-  )
+  refine(string, (s) => s.length > 0 && s.length <= max, `expected 1 to ${max} characters`)
 
 export const schema = object({
   id: text(64),
@@ -48,5 +44,5 @@ export const schema = object({
 
 export const check = (input: unknown) => {
   const result = schema(input)
-  return result instanceof Fail ? { errors: result.issues } : { data: result }
+  return result.issues ? { errors: result.issues } : { data: result.value }
 }

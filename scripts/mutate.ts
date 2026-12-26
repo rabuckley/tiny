@@ -26,9 +26,8 @@ const alwaysLooks =
   'The missing-key search runs when it need not, and finds nothing. Only speed changes.'
 
 const equivalent: Record<string, string> = {
-  'issues → (removed)': 'The constructor assigns the property whether or not it is declared.',
-  'issues.length * (path.length > 0 ? path.length * 9 + String(key).length : 0) < 1e4 → issues.length * (path.length > 0 ? path.length * 9 + String(key).length : 1) < 1e4':
-    'At 1 each, the 100 issues there may be cannot add up to 10,000.',
+  "('value' in result && → ('mutated' in result &&":
+    'For plain results the first lookup only selects the fast path. Both paths check ownership of `issues`.',
   'if (!hasOwn(input, key)) continue → if (!hasOwn(input, key)) break':
     '`for in` visits every own key before any inherited one, so nothing is left to skip.',
   'parsed++ → parsed--': alwaysLooks,

@@ -1,8 +1,8 @@
 /**
  * `interpret` specifies what the parser that `build` makes must return. To make a shared bug unlikely,
- * import nothing from `src` here but `Fail`.
+ * import only types from `src`.
  */
-import { Fail } from '../src/index.ts'
+import type { Fail, Issue, IssueData, Result } from '../src/index.ts'
 
 export type Primitive = string | number | bigint | boolean | symbol | null | undefined
 export type Field = { key: string; optional: boolean; schema: Schema }
@@ -28,34 +28,28 @@ export type Kind = Schema['kind']
 export const isTooLong = (value: unknown) =>
   (typeof value === 'string' || Array.isArray(value)) && value.length > 2
 
-type Data = { code?: string; values?: readonly unknown[] }
-export type Complaint = Data & { message: string; path: PropertyKey[] }
-export type Verdict = { ok: true; value: unknown } | { ok: false; complaints: Complaint[] }
-
 /** Containers the specification says are newly made. Any other object must be the input's own. */
 const made = new WeakSet()
 const make = <T extends object>(container: T): T => (made.add(container), container)
 
-const accept = (value: unknown): Verdict => ({ ok: true, value })
-const reject = (message: string, data?: Data): Verdict => ({
-  ok: false,
-  complaints: [{ message, path: [], ...data }],
+const accept = (value: unknown): Result => ({ value, issues: undefined })
+const reject = (message: string, data?: IssueData): Fail => ({
+  issues: [{ message, path: [], ...data }],
 })
 const rejectOneOf = (options: string[]) =>
-  reject('expected ' + options.join(' | '), { code: 'expected one of', values: options })
+  options.length === 0
+    ? reject('no alternatives')
+    : reject('expected ' + options.join(' | '), { code: 'expected one of', values: options })
 
-function combine(
-  parts: [PropertyKey, Verdict][],
-  assemble: (values: unknown[]) => object,
-): Verdict {
-  // Not the same as having complaints: `union()` rejects without giving any.
-  const accepted = parts.every(([, part]) => part.ok)
-  const complaints = parts.flatMap(([key, part]) =>
-    part.ok ? [] : part.complaints.map((c) => ({ ...c, path: [key, ...c.path] })),
-  )
-  return accepted
-    ? accept(make(assemble(parts.map(([, part]) => part.ok && part.value))))
-    : { ok: false, complaints }
+function combine(parts: [PropertyKey, Result][], assemble: (values: unknown[]) => object): Result {
+  const values: unknown[] = []
+  const issues: Issue[] = []
+  for (const [key, part] of parts) {
+    if (part.issues)
+      for (const issue of part.issues) issues.push({ ...issue, path: [key, ...issue.path] })
+    else values.push(part.value)
+  }
+  return values.length === parts.length ? accept(make(assemble(values))) : { issues }
 }
 
 const prototypes = (value: object): object[] => {
@@ -65,8 +59,8 @@ const prototypes = (value: object): object[] => {
 
 function interpretObject(
   input: unknown,
-  verdict: (entries: Map<string, unknown>) => Verdict,
-): Verdict {
+  verdict: (entries: Map<string, unknown>) => Result,
+): Result {
   if (input === null || typeof input !== 'object' || Array.isArray(input))
     return reject('expected object')
   if (prototypes(input).length > 1) return reject('expected plain object')
@@ -74,16 +68,11 @@ function interpretObject(
 }
 
 /** Leaves out the limits on depth and on issues. */
-export function interpret(schema: Schema, input: unknown, self?: Schema): Verdict {
+export function interpret(schema: Schema, input: unknown, self?: Schema): Result {
   const inner = (part: Schema, value: unknown) => interpret(part, value, self)
   switch (schema.kind) {
     case 'unknown':
-      return input instanceof Fail
-        ? {
-            ok: false,
-            complaints: input.issues.map((i) => ({ ...i, path: [...i.path] })),
-          }
-        : accept(input)
+      return accept(input)
     case 'string':
       return typeof input === 'string' ? accept(input) : reject('expected string')
     case 'number':
@@ -132,9 +121,9 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
         )
         return combine(
           [
-            ...present.map((f): [string, Verdict] => [f.key, inner(f.schema, entries.get(f.key))]),
-            ...absent.map((f): [string, Verdict] => [f.key, reject('missing key')]),
-            ...(schema.strip ? [] : surplus).map((key): [string, Verdict] => [
+            ...present.map((f): [string, Result] => [f.key, inner(f.schema, entries.get(f.key))]),
+            ...absent.map((f): [string, Result] => [f.key, reject('missing key')]),
+            ...(schema.strip ? [] : surplus).map((key): [string, Result] => [
               key,
               reject('unexpected key'),
             ]),
@@ -148,11 +137,11 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
         )
       })
     case 'union': {
+      if (schema.members.length === 0) return reject('no alternatives')
       const verdicts = schema.members.map((member) => inner(member, input))
       return (
-        verdicts.find((v) => v.ok) ?? {
-          ok: false,
-          complaints: verdicts.flatMap((v) => (v.ok ? [] : v.complaints)),
+        verdicts.find((v) => !v.issues) ?? {
+          issues: verdicts.flatMap((v) => v.issues ?? []),
         }
       )
     }
@@ -164,9 +153,7 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
       const branch = branches.find((b) => b.tag === tag)
       if (branch) return inner(branch.schema, input)
       const verdict = rejectOneOf(branches.map((b) => b.tag))
-      return verdict.ok
-        ? verdict
-        : { ok: false, complaints: verdict.complaints.map((c) => ({ ...c, path: [key] })) }
+      return { issues: verdict.issues.map((issue) => ({ ...issue, path: [key] })) }
     }
     case 'recursive':
       return interpret(schema.body, input, schema)
@@ -174,26 +161,25 @@ export function interpret(schema: Schema, input: unknown, self?: Schema): Verdic
       return interpret(self!, input)
     case 'pipe': {
       const first = inner(schema.of, input)
-      return first.ok ? inner(schema.next, first.value) : first
+      return first.issues ? first : inner(schema.next, first.value)
     }
     case 'refine': {
       const first = inner(schema.of, input)
-      if (!first.ok) return first
+      if (first.issues) return first
       if (schema.rule === 'truthy') return first.value ? first : reject('falsy')
       if (schema.rule === 'short') return isTooLong(first.value) ? reject('too long') : first
-      return { ok: false, complaints: [{ message: 'never', path: ['deep', 0] }] }
+      return { issues: [{ message: 'never', path: ['deep', 0] }] }
     }
     case 'transform': {
       const first = inner(schema.of, input)
-      if (!first.ok) return first
+      if (first.issues) return first
       if (schema.into === 'wrapped') return accept(make([first.value]))
       return accept(schema.into === 'typeof' ? typeof first.value : undefined)
     }
   }
 }
 
-type Described = Data & { message: string; path: readonly PropertyKey[] }
-const describeIssue = (issue: Described) =>
+const describeIssue = (issue: Issue) =>
   // `typeof` tells the array index 0 from the object key '0'.
   [
     ...issue.path.map((step) => `${typeof step} ${String(step)}`),
@@ -201,7 +187,7 @@ const describeIssue = (issue: Described) =>
     JSON.stringify([issue.code, issue.values]),
   ].join(' / ')
 
-const multiset = (issues: readonly Described[]) =>
+const multiset = (issues: readonly Issue[]) =>
   issues.map((issue) => describeIssue(issue)).toSorted()
 
 function valueDifference(actual: unknown, expected: unknown, at: string): string | undefined {
@@ -231,13 +217,12 @@ function valueDifference(actual: unknown, expected: unknown, at: string): string
   return undefined
 }
 
-export function difference(actual: unknown, expected: Verdict): string | undefined {
-  if (!expected.ok) {
-    if (!(actual instanceof Fail))
-      return `accepted, but should fail with ${multiset(expected.complaints)}`
-    if (expected.complaints.length > 100) {
+export function difference(actual: Result, expected: Result): string | undefined {
+  if (expected.issues) {
+    if (!actual.issues) return `accepted, but should fail with ${multiset(expected.issues)}`
+    if (expected.issues.length > 100) {
       // The library may drop some, and which ones depends on their order.
-      const left = multiset(expected.complaints)
+      const left = multiset(expected.issues)
       const invented = multiset(actual.issues).filter((issue) => {
         const i = left.indexOf(issue)
         if (i >= 0) left.splice(i, 1)
@@ -249,11 +234,11 @@ export function difference(actual: unknown, expected: Verdict): string | undefin
         : undefined
     }
     const got = multiset(actual.issues).join('\n')
-    const wanted = multiset(expected.complaints).join('\n')
+    const wanted = multiset(expected.issues).join('\n')
     return got === wanted ? undefined : `issues are\n${got}\nnot\n${wanted}`
   }
-  if (actual instanceof Fail) return `rejected with\n${multiset(actual.issues).join('\n')}`
-  return valueDifference(actual, expected.value, 'output')
+  if (actual.issues) return `rejected with\n${multiset(actual.issues).join('\n')}`
+  return valueDifference(actual.value, expected.value, 'output')
 }
 
 export function show(schema: Schema): string {

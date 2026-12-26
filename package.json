@@ -1,7 +1,7 @@
 {
   "name": "@rabuckley/tiny",
   "version": "0.1.1",
-  "description": "Validation without a schema language: a schema is a function from unknown to T | Fail.",
+  "description": "Validation without a schema language: a schema is a function from unknown to Result<T>.",
   "license": "MIT",
   "repository": {
     "type": "git",

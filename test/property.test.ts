@@ -2,7 +2,6 @@ import * as v from 'valibot'
 import { describe, expect, test } from 'vitest'
 import { z } from 'zod'
 import {
-  Fail,
   number,
   object,
   pipe,
@@ -41,9 +40,9 @@ describe('for every schema and input', () => {
 
   test('both outcomes were common, so the properties above were really exercised', () => {
     for (const [name, { accepted, rejected }] of tally) {
-      if (name === 'unknown') continue
       expect(accepted, `${name} accepted`).toBeGreaterThan(50)
-      expect(rejected, `${name} rejected`).toBeGreaterThan(name in kinds ? 5 : 500)
+      if (name === 'unknown') expect(rejected).toBe(0)
+      else expect(rejected, `${name} rejected`).toBeGreaterThan(name in kinds ? 5 : 500)
     }
     expect([...tally.keys()]).toEqual(expect.arrayContaining(Object.keys(kinds)))
     expect([...messagesUnseen]).toEqual([])
@@ -54,7 +53,7 @@ describe('intended differences from zod', () => {
   class Point {
     x = 1
   }
-  const differences: [string, Parser<unknown>, z.ZodType, unknown, 'accept' | 'reject'][] = [
+  const differences: [string, Parser, z.ZodType, unknown, 'accept' | 'reject'][] = [
     [
       'class instances are not plain objects',
       object({ x: number }),
@@ -107,13 +106,13 @@ describe('intended differences from zod', () => {
     ],
   ]
   test.each(differences)('%s', (_, ours, theirs, input, outcome) => {
-    expect(ours(input) instanceof Fail).toBe(outcome === 'reject')
+    expect(ours(input).issues !== undefined).toBe(outcome === 'reject')
     expect(theirs.safeParse(input).success).toBe(outcome === 'reject')
   })
 })
 
 describe('intended differences from valibot', () => {
-  const differences: [string, Parser<unknown>, v.GenericSchema, unknown][] = [
+  const differences: [string, Parser, v.GenericSchema, unknown][] = [
     ['infinities are not numbers', number, v.number(), Infinity],
     ['a tuple must have its full length', tuple(unknown), v.strictTuple([v.unknown()]), []],
     ['an array is not an object', object({}), v.strictObject({}), []],
@@ -121,7 +120,7 @@ describe('intended differences from valibot', () => {
     ['a Map is not an empty object', object({}), v.strictObject({}), new Map()],
   ]
   test.each(differences)('%s', (_, ours, theirs, input) => {
-    expect(ours(input)).toBeInstanceOf(Fail)
+    expect(ours(input).issues).toBeDefined()
     expect(v.safeParse(theirs, input).success).toBe(true)
   })
 })

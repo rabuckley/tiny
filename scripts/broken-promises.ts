@@ -1,23 +1,8 @@
 type Break = { file?: string; from: string; to: string }
 
-const swallow = (from: string, expression: string): Break => ({
-  from,
-  to: from.replace(
-    expression,
-    () => `(() => { try { return ${expression} } catch { return fail('threw') } })()`,
-  ),
-})
-
-const uncapped = (message: string): Break => ({
-  from: `issues = addIssues(issues, key, fail('${message}'))`,
-  to: `(issues ??= []).push({ message: '${message}', path: [key] })`,
-})
-
 /** A string says why no change to the source can break the promise. */
 const promises: Record<string, Break[] | string> = {
-  'Strict by default.': [
-    { from: '} else if (!rule) issues = addIssues(', to: '} else if (false) issues = addIssues(' },
-  ],
+  'Strict by default.': [{ from: 'if (!rule) collect(', to: 'if (false) collect(' }],
   'An optional key is absent, not `undefined`.': [
     {
       from: 'const rule = parsers.get(key) ?? unknownKeys\n',
@@ -31,48 +16,23 @@ const promises: Record<string, Break[] | string> = {
   ],
   'Results are new objects.': [
     {
-      from: 'return issues ? new Fail(issues) : output\n}',
-      to: 'return issues ? new Fail(issues) : input\n}',
-    },
-    {
-      from: 'return issues ? new Fail(issues) : output\n  }',
-      to: 'return issues ? new Fail(issues) : Object.keys(output).every((key) => output[key] === (input as any)[key]) ? input : output\n  }',
+      from: 'return issues ? { issues } : result',
+      to: 'return issues ? { issues } : result.issues ? result : ok(input)',
     },
   ],
-  'Each container reports at most 100 issues,': [
-    uncapped('missing key'),
-    uncapped('unexpected key'),
-    {
-      from: 'if (result instanceof Fail) issues = addIssues(issues, key, result)',
-      to: `if (result instanceof Fail)
-          for (const issue of result.issues)
-            (issues ??= []).push({ ...issue, path: [key, ...issue.path] })`,
-    },
-    {
-      from: 'if (result instanceof Fail) issues = addIssues(issues, i, result)',
-      to: `if (result instanceof Fail)
-      for (const issue of result.issues)
-        (issues ??= []).push({ ...issue, path: [i, ...issue.path] })`,
-    },
-  ],
+  'Each container reports at most 100 issues,': [{ from: 'if (!fits) {', to: 'if (false) {' }],
   'Containers nest at most 500 deep.': [
-    { from: 'ancestors.length > 499', to: 'ancestors.length > 500' },
-    { from: 'ancestors.length > 499', to: 'ancestors.length > 498' },
+    { from: 'ancestors.length >= 500', to: 'ancestors.length >= 501' },
+    { from: 'ancestors.length >= 500', to: 'ancestors.length >= 499' },
     { from: 'ancestors.includes(input)', to: 'false' },
     { from: 'ancestors.pop()', to: '' },
   ],
-  'Two copies of the library share one `Fail`.': [
-    { from: "Symbol.for('tiny.Fail')", to: "Symbol('tiny.Fail')" },
-  ],
   '`pipe` returns whatever your function returns.': [
-    {
-      from: 'return result instanceof Fail ? result : next(result)',
-      to: 'return result instanceof Fail || (next(result) as unknown) === true ? (result as any) : next(result)',
-    },
+    { from: 'return result.issues ? result : run(next,', to: 'return true ? result : run(next,' },
   ],
   'Use `tagged` in recursive unions.': [
     {
-      from: 'parser ? (parser(input)',
+      from: 'parser ? (run(parser, input)',
       to: 'parser ? (union(...parsers.values())(input)',
     },
   ],
@@ -80,25 +40,20 @@ const promises: Record<string, Break[] | string> = {
   'The library does not limit your regular expressions.': 'It is about code outside the library.',
   'Your functions should be pure.': 'It asks something of code outside the library.',
   'The library does not catch exceptions.': [
-    swallow('const result = parser(input)\n    return result', 'parser(input)'),
-    swallow('return result instanceof Fail ? result : next(result)', 'next(result)'),
-    swallow('const result = parser(input)\n      if (!(result', 'parser(input)'),
-    swallow('return parser ? (parser(input) as', 'parser(input)'),
-    swallow('const result = parserAt(i)(input[i])', 'parserAt(i)(input[i])'),
-    swallow(
-      'const result = rule((input as typeof output)[key])',
-      'rule((input as typeof output)[key])',
-    ),
+    {
+      from: 'const result = parser(value)',
+      to: "const result = (() => { try { return parser(value) } catch { return fail('threw') } })()",
+    },
     {
       file: 'src/standard.ts',
-      from: 'const result = parser(value)',
-      to: 'const result = (() => { try { return parser(value) } catch { return new Fail([]) } })()',
+      from: 'pipe(unknown, parser)',
+      to: '(input: unknown) => { try { return pipe(unknown, parser)(input) } catch { return { issues: [] } } }',
     },
   ],
   "In a shape, write `['__proto__']: string`.": [
     {
-      from: 'let field = shape[key]!\n',
-      to: "let field = shape[key]!\n    if (key === '__proto__') continue\n",
+      from: 'const parser = parserFor(',
+      to: "if (key === '__proto__') continue\n    const parser = parserFor(",
     },
   ],
 }

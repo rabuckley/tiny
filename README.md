@@ -1,10 +1,10 @@
 # tiny
 
-A TypeScript validation library in 1.4 kB, with no dependencies. Describe the data you expect, and get
+A TypeScript validation library in 1.5 kB, with no dependencies. Describe the data you expect, and get
 back either a typed value or a list of what was wrong with it.
 
 ```ts
-import { array, check, Fail, number, object, optional, string, type Infer } from '@rabuckley/tiny'
+import { array, check, number, object, optional, string, type Infer } from '@rabuckley/tiny'
 
 const Email = check(string, (s) => s.includes('@'), 'expected email')
 
@@ -18,14 +18,14 @@ type User = Infer<typeof User> // { name: string; email: string; tags: string[];
 
 const result = User(JSON.parse('{ "name": "Ada", "email": "ada", "tags": [] }'))
 
-if (result instanceof Fail) {
+if (result.issues) {
   console.log(result.issues) // [{ message: 'expected email', path: ['email'] }]
 } else {
-  console.log(result.name) // `result` is a User here
+  console.log(result.value.name) // `result.value` is a User here
 }
 ```
 
-**A schema is a function** that takes `unknown` and returns either a `T` or a `Fail`. You validate by
+**A schema is a function** that takes `unknown` and returns a `Result<T>`. You validate by
 calling it, and you extend the library by writing a function. There is no schema language to learn.
 
 **Choose it** if bundle size matters, or if a strict Content Security Policy forbids generating code at
@@ -37,12 +37,20 @@ fastest validation of valid input ([ArkType](https://arktype.io)). See [how they
 
 Install with `npm install @rabuckley/tiny`.
 
+## Migrating from 0.1
+
+Schemas now return plain results. Replace `result instanceof Fail` with `result.issues` and read
+`result.value` on success. Wrap successful returns from custom parsers and `pipe` steps in `ok(...)`.
+Use `{ issues }` in place of `new Fail(issues)`. Both outcomes must have an own `issues` property.
+Calls to `parse` and `fail` stay the same. Combinators now infer their types from the parser
+itself. If you wrote `array<string>(string)`, use `array(string)`.
+
 ## Validating
 
-Call a schema with any value. It returns the typed value, or a `Fail` that you test for with
-`instanceof`, as above.
+Call a schema with any value. If `result.issues` is defined, validation failed. Otherwise
+`result.value` is the parsed value, even when that value is `undefined` or has its own `issues` key.
 
-A `Fail` has `issues`. Each issue has a `message` and the `path` to the value at fault, such as
+Each issue has a `message` and the `path` to the value at fault, such as
 `['users', 0, 'email']`. An object or array reports the issues of all its keys or items, not only the
 first.
 
@@ -71,7 +79,7 @@ The error that `parse` throws has the `Fail` as its `cause`.
 | ----------------------------------------- | ------------------------------------------------------ |
 | `string` `boolean`                        |                                                        |
 | `number`                                  | any number but `NaN` and the infinities                |
-| `unknown`                                 | anything except a `Fail`                               |
+| `unknown`                                 | anything                                               |
 | `literal('a', 1, null)`                   | one of the values given                                |
 | [`object({ … })`](#objects)               | an object with exactly these keys                      |
 | [`optional(schema)`](#objects)            | a key of an `object` that may be absent                |
@@ -79,7 +87,7 @@ The error that `parse` throws has the `Fail` as its `cause`.
 | `array(schema)`                           | an array whose items all match                         |
 | `tuple(first, second)`                    | an array of exactly this length, matched item by item  |
 | [`union(a, b)`](#unions)                  | whatever either accepts, trying them in order          |
-| [`tagged(key, { … })`](#unions)           | one of several objects, chosen by the string at `key`  |
+| [`tagged(key, { … })`](#unions)           | whatever the branch selected by the tag accepts        |
 | [`check(schema, test, message)`](#checks) | the values of `schema` for which `test` returns `true` |
 | [`pipe(schema, next)`](#transforms)       | the values of `schema`, passed through `next`          |
 
@@ -87,14 +95,18 @@ The error that `parse` throws has the `Fail` as its `cause`.
 | ----------------------------- | --------------------------------------------------------- |
 | `parse(schema, input)`        | returns the value, or throws a `TypeError`                |
 | `fail(message, path?, data?)` | makes a `Fail`, for use in `pipe` and in your own schemas |
-| `Fail`                        | the class to test results against with `instanceof`       |
-| `Infer<typeof Schema>`        | the type that a schema returns                            |
-| `Parser<T>`                   | the type of a schema, `(input: unknown) => T \| Fail`     |
+| `ok(value)`                   | makes a successful result                                 |
+| `Result<T>`                   | a success with a `value` of type `T`, or a `Fail`         |
+| `Success<T>`                  | a parsed `value` with `issues` set to `undefined`         |
+| `Fail`                        | a failure with an array of `issues`                       |
+| `Infer<typeof Schema>`        | the type of the parsed value                              |
+| `Parser<T>`                   | the type of a schema, `(input: unknown) => Result<T>`     |
 | `Issue`                       | the type of each entry in the `issues` of a `Fail`        |
 
 ### Objects
 
-`object` rejects unknown keys unless you pass `'strip'`, which drops them.
+`object` rejects unknown keys unless you pass `'strip'`, which drops them. Passing any other
+option or a field that is neither a parser nor `optional(parser)` throws a `TypeError` at construction.
 
 Use string keys in shapes and in `tagged` branch tables. Both read all own string keys, including
 non-enumerable declarations. A symbol key is a TypeScript error and throws a `TypeError` when
@@ -102,25 +114,26 @@ constructing the schema in JavaScript.
 
 `record` returns a dictionary with a null prototype. So does `object` when a declared key is
 inherited from `Object.prototype`. This keeps absent keys such as `toString` and `constructor`
-from returning functions. Use `Object.hasOwn(result, key)` to test for a key.
+from returning functions. Use `Object.hasOwn(result.value, key)` to test for a key.
 
 ```ts
-import { number, object, optional, pipe, string } from '@rabuckley/tiny'
+import { number, object, ok, optional, pipe, string } from '@rabuckley/tiny'
 
 const Config = object({ host: string, port: optional(number) })
 Config({ host: 'localhost', debug: true }) // Fail: unexpected key
 
 const Lenient = object({ host: string, port: optional(number) }, 'strip')
-Lenient({ host: 'localhost', debug: true }) // { host: 'localhost' }
+Lenient({ host: 'localhost', debug: true }) // succeeds with { host: 'localhost' }
 
 // To set defaults, spread the result over them.
-const WithDefaults = pipe(Config, (config) => ({ port: 3000, ...config }))
-WithDefaults({ host: 'localhost' }) // { port: 3000, host: 'localhost' }
+const WithDefaults = pipe(Config, (config) => ok({ port: 3000, ...config }))
+WithDefaults({ host: 'localhost' }) // succeeds with { port: 3000, host: 'localhost' }
 ```
 
 ### Unions
 
 `union` returns the first success. If every member fails, it reports the issues of them all.
+With no choices, `union()`, `literal()` and `tagged(key, {})` reject every input with `no alternatives`.
 
 ```ts
 import { literal, number, object, string, tagged, union, type Infer } from '@rabuckley/tiny'
@@ -137,8 +150,9 @@ const Shape = tagged('type', {
 type Shape = Infer<typeof Shape>
 ```
 
-`tagged` passes the whole input to the branch it chooses, so each branch must declare the tag itself. Both
-branches above declare `type`.
+`tagged` reads a string from an own property. It reports a missing or unknown tag at that key, even on
+`null`. An index such as `'0'` can select a branch on an array or string. The branch validates the
+whole input, so a strict `object` branch must declare the tag too.
 
 ### Checks
 
@@ -165,30 +179,34 @@ const Id = check(string, isUserId, 'expected user id')
 
 ### Transforms
 
-`pipe` passes a valid value to a function, which returns a new value or a `Fail`. The function can be
-another schema.
+`pipe` passes a valid value to a function that returns `ok(value)` or `fail(message)`. Another schema
+can serve as that function.
 
 ```ts
-import { check, fail, number, pipe, string } from '@rabuckley/tiny'
+import { check, fail, number, ok, pipe, string } from '@rabuckley/tiny'
 
 const Day = pipe(string, (s) => {
   const date = new Date(s)
-  return Number.isNaN(date.getTime()) ? fail('expected date') : date
+  return Number.isNaN(date.getTime()) ? fail('expected date') : ok(date)
 })
 
 const Percentage = check(number, (n) => n >= 0 && n <= 100, 'expected 0 to 100')
-const PercentageFromText = pipe(pipe(string, Number.parseFloat), Percentage)
+const PercentageFromText = pipe(string, (text) => Percentage(Number.parseFloat(text)))
 ```
 
 ### Your own schemas
 
-Any function of type `Parser<T>` is a schema, and works wherever the built-in ones do.
+Any function of type `Parser<T>` is a schema. Return `ok(value)` on success. It sets `issues`
+to `undefined` so an inherited property cannot make a success look like a failure.
+
+If the result itself is a proxy, its `has` and `getPrototypeOf` traps can make a missing `issues`
+key look present. To return a proxy as the parsed value, use `ok(proxy)`.
 
 ```ts
-import { array, fail, number, object, type Parser } from '@rabuckley/tiny'
+import { array, fail, number, object, ok, type Parser } from '@rabuckley/tiny'
 
 const Bytes: Parser<Uint8Array> = (input) =>
-  input instanceof Uint8Array ? input : fail('expected bytes')
+  input instanceof Uint8Array ? ok(input) : fail('expected bytes')
 
 // A function can also take a schema and return a new one.
 const nonEmpty =
@@ -201,6 +219,20 @@ const Upload = object({ chunks: nonEmpty(Bytes) })
 // To recurse, refer to the schema inside a function, and write its type out.
 type Tree = { value: number; children: Tree[] }
 const Tree: Parser<Tree> = object({ value: number, children: array((input) => Tree(input)) })
+```
+
+Generic helpers can wrap any value in `ok`.
+
+```ts
+import { ok, pipe, type Parser } from '@rabuckley/tiny'
+
+const withDefault =
+  <T>(parser: Parser<T>, fallback: T): Parser<T> =>
+  (input) =>
+    input === undefined ? ok(fallback) : parser(input)
+
+const map = <A, B>(parser: Parser<A>, transform: (value: A) => B): Parser<B> =>
+  pipe(parser, (value) => ok(transform(value)))
 ```
 
 ## Using it with other libraries
@@ -242,7 +274,7 @@ them up as they are. A message that contains values also has a `code`, which sta
 `values` are.
 
 ```ts
-import { check, Fail, literal, object, string, type Issue, type Parser } from '@rabuckley/tiny'
+import { check, literal, object, string, type Issue, type Parser } from '@rabuckley/tiny'
 
 const french: Record<string, (values: readonly unknown[]) => string> = {
   'missing key': () => 'champ manquant',
@@ -261,7 +293,7 @@ const min = (n: number) =>
 
 const Account = object({ role: literal('admin', 'member'), password: min(8) })
 const result = Account({ role: 'guest', password: 'abc' })
-if (result instanceof Fail) console.log(result.issues.map(translate))
+if (result.issues) console.log(result.issues.map(translate))
 // ['attendu : admin ou member', 'au moins 8 caractères']
 
 // react-hook-form keeps only `message`, and may join several with newlines. Put each issue in its message
@@ -270,13 +302,13 @@ const keyed =
   <T>(schema: Parser<T>): Parser<T> =>
   (input) => {
     const result = schema(input)
-    if (!(result instanceof Fail)) return result
-    return new Fail(
-      result.issues.map((issue) => ({
+    if (!result.issues) return result
+    return {
+      issues: result.issues.map((issue) => ({
         path: issue.path,
         message: `\0${JSON.stringify(issue)}\0`,
       })),
-    )
+    }
   }
 const FormAccount = keyed(Account) // pass this to `standard`
 
@@ -302,6 +334,7 @@ These are all the built-in keys. They will not change without a major version.
 | `expected object` `expected plain object`              | `object` `record`  |                                  |
 | `missing key` `unexpected key`                         | `object`           |                                  |
 | `nested too deeply`                                    | any container      |                                  |
+| `no alternatives`                                      | empty choice       |                                  |
 | `expected one of`                                      | `literal` `tagged` | the literals or tags, as strings |
 | `expected length`                                      | `tuple`            | the length                       |
 
@@ -320,16 +353,13 @@ These are all the built-in keys. They will not change without a major version.
   input. Objects and records ignore symbol and non-enumerable input keys. Arrays and tuples read
   by index, including holes as `undefined`.
 - **In a shape, write `['__proto__']: string`.** Without the brackets JavaScript sets the prototype.
-- **Two copies of the library share one `Fail`.** `instanceof Fail` works on a result from either.
 
 ### Writing checks and transforms
 
-- **`pipe` returns whatever your function returns.** `pipe(string, (s) => s.length > 3)` is a schema for `boolean`, and a
-  `fail(...)` that is not returned does nothing. To test a value, use `check`.
-- **Parsing is synchronous.** Do asynchronous checks afterwards. TypeScript checks for promise
-  results in custom parsers and `pipe` steps, even when just one branch returns a promise. A fully
-  asynchronous `pipe` step produces an unusable `AsyncStep` type. JavaScript and types such as `any`
-  or `unknown` can hide promises. At runtime tiny never awaits them.
+- **`pipe` returns whatever your function returns.** `pipe(string, (s) => ok(s.length > 3))` parses a
+  boolean. To reject short strings use `check`.
+- **Parsing is synchronous.** Custom parsers and `pipe` steps must return a result immediately.
+  TypeScript rejects an async function. A promise inside `ok(promise)` is data and tiny never awaits it.
 - **Your functions should be pure.** The library does not guarantee how often, or in what
   order, it calls them. Parsers and input getters must leave prototypes unchanged during a call.
   The parser checks for inherited names before it reads the input values.
@@ -338,18 +368,23 @@ These are all the built-in keys. They will not change without a major version.
 
 ### Untrusted input
 
-- **Each container reports at most 100 issues,** and fewer if their paths are long, so that small
-  hostile inputs cannot cost seconds of work. The limit never changes whether a schema
-  accepts the input.
-- **Containers nest at most 500 deep.** A container rejects a deeper call or a value already on the
-  current path. Siblings can share a value. A rejected `union` member leaves the next member free
-  to parse the same input, so a fallback such as `unknown` can still accept it.
+- **Each container reports at most 100 issues,** and fewer if their paths are long. This limits the
+  work of copying and printing issues. A truncated list keeps the first `nested too deeply` issue
+  if present. The limit never changes whether a schema accepts the input.
+- **Containers nest at most 500 deep.** Each copy of tiny tracks its own active containers. A
+  container rejects a deeper call or a value already on the current path. A rejected `union` member
+  leaves the next member free to parse the same input, so a fallback such as `unknown` can still accept it.
 - **Use `tagged` in recursive unions.** `union` tries each member in turn, and object members that
   start alike take time exponential in the depth.
 - **The library does not limit your regular expressions.** One that backtracks can take
   minutes on a short string, and one that repeats a group can throw a `RangeError` on a string of
   several megabytes. Limit the length first, and avoid patterns that can match the same text in
   several ways.
+
+For inputs beyond JSON, count the size after expansion. Siblings can share a value, but containers
+parse and copy it at each occurrence. Repeatedly wrapping `x` in `[x, x]` doubles the work at each
+level. Limit alias expansion when loading YAML. Sparse arrays cost time proportional to their
+length even when most indices are holes.
 
 ## Comparison
 

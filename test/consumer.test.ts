@@ -73,23 +73,22 @@ const exportsOfEveryKind = `
 import * as t from '@rabuckley/tiny'
 import { standard } from '@rabuckley/tiny/standard'
 
-export { Fail } from '@rabuckley/tiny'
+export type { Fail, Result } from '@rabuckley/tiny'
 export const User = t.object({ name: t.string, age: t.optional(t.number) })
 export const Pair = t.tuple(t.string, t.array(t.record(t.boolean)))
 export const Circle = t.object({ type: t.literal('circle'), radius: t.number })
 export const Shape = t.tagged('type', { circle: Circle })
 export const Login = standard(User)
-export const day = (input: unknown) => (input instanceof Date ? input : t.fail('expected date'))
-export const nonEmpty = (s: string) => (s ? s : t.fail('expected text'))
+export const day = (input: unknown) => (input instanceof Date ? t.ok(input) : t.fail('expected date'))
+export const nonEmpty = (s: string) => (s ? t.ok(s) : t.fail('expected text'))
 export const Name = t.pipe(t.string, nonEmpty)
 export const Even = t.check(t.number, (n) => n % 2 === 0, 'expected even number')
-export const later = t.pipe(t.string, async (s) => s)
+export const later = t.pipe(t.string, (s) => t.ok(Promise.resolve(s)))
 export const nullable = <P extends t.Parser<unknown>>(parser: P) =>
   t.union(parser, t.literal(null))
 export const taggedBy = <P extends t.Parser<unknown>>(parser: P) => t.tagged('type', { a: parser })
 export const result = User({ name: 'Ada' })
 export const failure = t.fail('no')
-export class Failed extends t.Fail {}
 `
 
 const examples = [
@@ -130,10 +129,11 @@ test.for([
 
     writeFileSync(
       join(project, 'use.ts'),
-      `import { day, result, Fail } from './out/module0.js'
-     const date: Date | Fail = day(1)
-     if (!(result instanceof Fail)) result.name satisfies string
-     console.log(date instanceof Fail, result)`,
+      `import { day, result, type Result } from './out/module0.js'
+     const date: Result<Date> = day(1)
+     if (result.issues) throw new Error('unexpected failure')
+     result.value.name satisfies string
+     console.log(Boolean(date.issues), result.value)`,
     )
     run(
       tsc,

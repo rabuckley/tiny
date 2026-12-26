@@ -16,18 +16,18 @@ import {
 const BYTES = 10_000
 const MILLISECONDS = 500
 
-const List: Parser<unknown> = array((input) => List(input))
-const Tree: Parser<unknown> = object({
+const List: Parser = array((input) => List(input))
+const Tree: Parser = object({
   value: optional(number),
   children: array((input) => Tree(input)),
 })
-const Dictionary: Parser<unknown> = record((input) => Dictionary(input))
-const Json: Parser<unknown> = union(
+const Dictionary: Parser = record((input) => Dictionary(input))
+const Json: Parser = union(
   string,
   array((input) => Json(input)),
   record((input) => Json(input)),
 )
-const Linked: Parser<unknown> = tagged('t', {
+const Linked: Parser = tagged('t', {
   a: object({ t: literal('a'), next: (input) => Linked(input) }),
 })
 
@@ -37,7 +37,7 @@ const entries = (n: number, key = '') =>
 
 const kinds: Record<
   string,
-  { parser: Parser<unknown>; open: string; close: string; leaf: (n: number) => string }
+  { parser: Parser; open: string; close: string; leaf: (n: number) => string }
 > = {
   array: { parser: List, open: '[', close: ']', leaf: list },
   object: { parser: Tree, open: '{"children":[', close: ']}', leaf: list },

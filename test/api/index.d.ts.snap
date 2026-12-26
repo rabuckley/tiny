@@ -10,60 +10,39 @@ export type IssueData = {
     readonly code: string;
     readonly values: readonly unknown[];
 };
-/** Test for it with `instanceof`. Even `unknown` rejects an input that is a `Fail`. */
-export type Fail = Failure;
-export type { Failure };
-declare class Failure {
-    private readonly brand;
+export type Fail = {
     readonly issues: readonly Issue[];
-    constructor(issues: readonly Issue[]);
-}
-export declare const Fail: typeof Failure;
+};
+export type Success<T> = {
+    readonly value: T;
+    readonly issues: undefined;
+};
+export type Result<T = unknown> = Success<T> | Fail;
+export type Parser<T = unknown> = (input: unknown) => Result<T>;
+export declare const ok: <T>(value: T) => Success<T>;
 /** `path` locates the value at fault, relative to the input of the parser that fails. */
 export declare const fail: (message: string, path?: readonly PropertyKey[], data?: IssueData) => Fail;
-type Sync<T> = T & ([Extract<T, PromiseLike<unknown>>] extends [never] ? unknown : {
-    valueOf(): unknown;
-    then?: never;
-});
-type Step<A, T> = ((value: A) => Sync<T> | Fail) & ((value: A) => T | Fail);
-export type Parser<T> = Step<unknown, T>;
-type Parsers<T> = {
-    [K in keyof T]: Parser<T[K]>;
-};
-type Fields<T> = {
-    [K in keyof T]: Parser<T[K]> | (Optional<T[K]> & {
-        [Symbol.hasInstance]?: never;
-    });
-};
-export type Infer<P extends Parser<unknown>> = P extends (input: unknown) => infer R ? Exclude<R, Fail> : never;
-export declare const unknown: Parser<unknown>;
+type Output<R> = R extends Success<infer T> ? T : never;
+export type Infer<P> = P extends (input: never) => infer R ? Output<R> : never;
+export declare const unknown: Parser;
 export declare const string: Parser<string>;
 /** Rejects `NaN` and the infinities. */
 export declare const number: Parser<number>;
 export declare const boolean: Parser<boolean>;
 type Primitive = string | number | bigint | boolean | symbol | null | undefined;
-/** Compares as `Array.prototype.includes` does, so `NaN` matches itself. */
+/** Matches `NaN` with itself and `0` with `-0`, preserving the input's sign. */
 export declare const literal: <const T extends readonly Primitive[]>(...values: T) => Parser<T[number]>;
-export type AsyncStep = {
-    readonly error: 'pipe steps must be synchronous';
-};
-type Pipe = {
-    <A, B>(parser: Parser<A>, next: Step<Sync<A>, B>): Parser<B>;
-    <A>(parser: Parser<A>, next: (value: Sync<A>) => PromiseLike<unknown> | Fail): AsyncStep;
-};
-export declare const pipe: Pipe;
-/** Rejects unless `ok` returns exactly `true`. */
-export declare const check: {
-    <A, B extends A>(parser: Parser<A>, ok: (value: A) => value is B, message: string, path?: readonly PropertyKey[], data?: IssueData): Parser<[B] extends [Sync<B>] ? B : A>;
-    <A>(parser: Parser<A>, ok: (value: A) => boolean, message: string, path?: readonly PropertyKey[], data?: IssueData): Parser<A>;
-};
+export declare const pipe: <P extends Parser, Next extends (value: Infer<P>) => Result>(parser: P, next: Next) => Parser<Infer<Next>>;
+type Checked<A, Test> = Test extends ((value: A) => value is infer B extends A) ? B : A;
+/** Rejects unless `test` returns exactly `true`. */
+export declare const check: <P extends Parser, Test extends (value: Infer<P>) => boolean>(parser: P, test: Test, message: string, path?: readonly PropertyKey[], data?: IssueData) => Parser<Checked<Infer<P>, Test>>;
 /**
  * Returns the first success, or the issues of every parser in order.
  *
  * In a recursive schema, object members that recurse through the same key can take time exponential in
  * the depth. Use `tagged` for those.
  */
-export declare const union: <P extends readonly Parser<unknown>[], T extends readonly unknown[] = InferTuple<P>>(...parsers: P & Parsers<T>) => Parser<Infer<P[number]>>;
+export declare const union: <P extends readonly Parser[]>(...parsers: P) => Parser<Infer<P[number]>>;
 type Named<T> = {
     readonly [key: string]: T;
     readonly [key: symbol]: never;
@@ -72,41 +51,44 @@ type Named<T> = {
  * Runs the branch named by the input's own `key` property. The branch parses the whole input, so a
  * strict `object` must declare `key` too.
  */
-export declare const tagged: <const B extends Named<Parser<unknown>>, T = InferShape<B>>(key: string, branches: B & Parsers<T>) => Parser<Infer<B[keyof B]>>;
-export declare const array: <T>(parser: Parser<T>) => Parser<T[]>;
-export type InferTuple<P extends readonly Parser<unknown>[]> = {
+export declare const tagged: <const B extends Named<Parser>>(key: string, branches: B) => Parser<Infer<B[keyof B]>>;
+export declare const array: <P extends Parser>(parser: P) => Parser<Infer<P>[]>;
+export type InferTuple<P extends readonly Parser[]> = {
     -readonly [I in keyof P]: Infer<P[I]>;
 };
-export declare const tuple: <const P extends readonly Parser<unknown>[], T extends readonly unknown[] = InferTuple<P>>(...parsers: P & Parsers<T>) => Parser<InferTuple<P>>;
+export declare const tuple: <const P extends readonly Parser[]>(...parsers: P) => Parser<InferTuple<P>>;
 export type Optional<T> = {
     readonly optional: Parser<T>;
+    [Symbol.hasInstance]?: never;
 };
 /** Lets an `object` key be absent. If the key is present, `parser` must accept it, even `undefined`. */
-export declare const optional: <T>(parser: Parser<T>) => Optional<T>;
-export type Shape = Named<Parser<unknown> | Optional<unknown>>;
-type Field<F> = F extends Parser<unknown> ? Infer<F> : F extends Optional<infer T> ? T : never;
+export declare const optional: <P extends Parser>(parser: P) => Optional<Infer<P>>;
+export type Shape = Named<Parser | Optional<unknown>>;
+type Field<F> = F extends Parser ? Infer<F> : F extends Optional<infer T> ? T : never;
 type OptionalKey<S> = {
-    [K in keyof S]-?: [Exclude<S[K], Parser<unknown>>] extends [never] ? never : K;
+    [K in keyof S]-?: S[K] extends Parser ? never : K;
 }[keyof S];
 type Methods = keyof typeof Object.prototype;
 type Inherited = Methods | '__proto__' | `__${'define' | 'lookup'}${'Getter' | 'Setter'}__`;
 type ShapeOutput<O> = [Extract<keyof O, Inherited>] extends [never] ? O : O & Partial<Record<Exclude<Methods, keyof O>, never>>;
-export type InferShape<S extends Shape> = {
+type Fields<S> = {
     -readonly [K in Exclude<keyof S, OptionalKey<S>>]: Field<S[K]>;
 } & {
     -readonly [K in OptionalKey<S>]?: Field<S[K]>;
-} extends infer O ? ShapeOutput<{
-    [K in keyof O]: O[K];
-}> : never;
+};
+export type InferShape<S extends Shape> = ShapeOutput<{
+    [K in keyof Fields<S>]: Fields<S>[K];
+}>;
 /**
  * Rejects unknown keys, or drops them if `unknownKeys` is `'strip'`. Reads only own enumerable string
  * keys, and returns a new object.
  *
  * Rejects any object whose prototype has its own prototype, such as a `Map`, `Date` or class instance.
  */
-export declare const object: <const S extends Shape, T = InferShape<S>>(shape: S & Fields<T>, unknownKeys?: 'strip') => Parser<InferShape<S>>;
+export declare const object: <const S extends Shape>(shape: S, unknownKeys?: 'strip') => Parser<InferShape<S>>;
 type Dictionary<T> = Record<string, T> & Partial<Record<Methods, T>>;
 /** Accepts any keys and returns a dictionary with no inherited properties. */
-export declare const record: <T>(parser: Parser<T>) => Parser<Dictionary<T>>;
+export declare const record: <P extends Parser>(parser: P) => Parser<Dictionary<Infer<P>>>;
 /** Throws a `TypeError` that lists the issues and has the `Fail` as its `cause`. */
-export declare const parse: <T>(parser: Parser<T>, input: unknown) => T;
+export declare const parse: <P extends Parser>(parser: P, input: unknown) => Infer<P>;
+export {};

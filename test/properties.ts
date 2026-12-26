@@ -3,18 +3,18 @@ import { isDeepStrictEqual } from 'node:util'
 import * as v from 'valibot'
 import { z } from 'zod'
 import {
-  Fail,
   fail,
   number,
   object,
+  ok,
   optional,
   parse,
   pipe,
   record,
   union,
   unknown,
-  type Issue,
   type Parser,
+  type Result,
 } from '../src/index.ts'
 import { cases, hostile, inputs, pipeKinds, schemas, type Case } from './arbitraries.ts'
 import { build } from './build.ts'
@@ -22,9 +22,9 @@ import { difference, interpret, isTooLong, show, type Schema } from './model.ts'
 
 /** Keyed by property, and by the kind of the outermost schema. */
 export const tally = new Map<string, { accepted: number; rejected: number }>()
-const count = (name: string, result: unknown) => {
+const count = (name: string, result: Result) => {
   const entry = tally.get(name) ?? { accepted: 0, rejected: 0 }
-  entry[result instanceof Fail ? 'rejected' : 'accepted']++
+  entry[result.issues ? 'rejected' : 'accepted']++
   tally.set(name, entry)
 }
 
@@ -41,7 +41,7 @@ export const messagesUnseen = new Set([
   'falsy',
   'too long',
   'never',
-  'a Fail as input',
+  'no alternatives',
 ])
 
 function insist(condition: unknown, complaint: string, schema?: Schema): asserts condition {
@@ -74,14 +74,6 @@ const snapshot = (value: unknown): unknown[] =>
   ])
 const identical = (a: unknown[], b: unknown[]) =>
   a.length === b.length && a.every((x, i) => Object.is(x, b[i]))
-
-const issuesOf = (result: unknown): readonly Issue[] =>
-  result instanceof Fail ? result.issues : []
-
-/** Unlike `difference`, compares the order of issues too. */
-const agree = (a: unknown, b: unknown) =>
-  a instanceof Fail === b instanceof Fail &&
-  (a instanceof Fail ? isDeepStrictEqual(issuesOf(a), issuesOf(b)) : isDeepStrictEqual(a, b))
 
 const matchesModel = ({ schema, input }: Case) => {
   const result = build(schema)(input)
@@ -122,7 +114,7 @@ export const properties = [
     const result = matchesModel(c)
     count('model', result)
     count(c.schema.kind, result)
-    for (const { message } of issuesOf(result)) messagesUnseen.delete(message)
+    for (const { message } of result.issues ?? []) messagesUnseen.delete(message)
   }),
 
   property(
@@ -143,12 +135,8 @@ export const properties = [
     ),
     ({ schema, input }) => {
       const result = build(schema)(input)
-      insist(
-        !(result instanceof Fail),
-        `rejected valid input: ${JSON.stringify(issuesOf(result))}`,
-        schema,
-      )
-      insist(sameContent(result, input), 'the output differs from the input', schema)
+      insist(!result.issues, `rejected valid input: ${JSON.stringify(result.issues)}`, schema)
+      insist(sameContent(result.value, input), 'the output differs from the input', schema)
     },
   ),
 
@@ -165,8 +153,12 @@ export const properties = [
       const parser = build(schema)
       const once = parser(input)
       count('own output', once)
-      if (once instanceof Fail) return
-      insist(agree(parser(once), once), 'a second parse gave another result', schema)
+      if (once.issues) return
+      insist(
+        isDeepStrictEqual(parser(once.value), once),
+        'a second parse gave another result',
+        schema,
+      )
     },
   ),
 
@@ -183,13 +175,13 @@ export const properties = [
       const parser = build(schema)
       const result = parser(input)
       count('sharing', result)
+      if (result.issues) return
       const others = new Set([...reachable(input), ...reachable(parser(input))])
-      if (!(result instanceof Fail))
-        insist(
-          ![...reachable(result)].some((o) => o !== Object.prototype && others.has(o)),
-          'a container is shared',
-          schema,
-        )
+      insist(
+        ![...reachable(result.value)].some((o) => o !== Object.prototype && others.has(o)),
+        'a container is shared',
+        schema,
+      )
     },
   ),
 
@@ -199,8 +191,10 @@ export const properties = [
     ({ schema, input }) => {
       const result = build(schema)(input)
       count('declared keys', result)
-      if (result instanceof Fail || schema.kind !== 'object') return
-      const keys = Reflect.ownKeys(result as object)
+      if (result.issues || schema.kind !== 'object') return
+      const output = result.value
+      insist(isObject(output), 'expected an object', schema)
+      const keys = Reflect.ownKeys(output)
       insist(
         keys.every((key) => schema.fields.some((f) => f.key === key)),
         'an undeclared key was output',
@@ -213,11 +207,7 @@ export const properties = [
       )
       for (const { key } of schema.fields)
         if (!keys.includes(key))
-          insist(
-            Reflect.get(result as object, key) === undefined,
-            'an absent key has a value',
-            schema,
-          )
+          insist(Reflect.get(output, key) === undefined, 'an absent key has a value', schema)
     },
   ),
 
@@ -230,7 +220,7 @@ export const properties = [
       const hidden = Object.defineProperty({ ...visible }, key, { enumerable: false })
       const input = present ? { [key]: value } : {}
       insist(
-        agree(object(visible)(input), object(hidden)(input)),
+        isDeepStrictEqual(object(visible)(input), object(hidden)(input)),
         'a hidden field changed the result',
       )
     },
@@ -281,15 +271,14 @@ export const properties = [
       cases({ strict: true, without: ['tagged', 'transform', 'refine'] }, 10),
     ),
     ({ schema, input }) => {
-      if ([...reachable(input)].some((o) => o instanceof Fail)) return
       const result = build(schema)(input)
       count('paths', result)
-      if (result instanceof Fail && !containsEmptyUnion(schema))
-        insist(result.issues.length > 0, 'rejected without a reason', schema)
-      for (const { message, path } of issuesOf(result)) {
+      if (!result.issues) return
+      insist(result.issues.length > 0, 'rejected without a reason', schema)
+      for (const { message, path } of result.issues) {
         let at: unknown = input
         path.forEach((step, i) => {
-          const container = at as object
+          const container = at
           insist(isObject(container), `${String(step)} is a step into a primitive`, schema)
           insist(
             typeof step === (Array.isArray(container) ? 'number' : 'string'),
@@ -314,7 +303,7 @@ export const properties = [
     const parser = build(schema)
     const first = parser(input)
     insist(
-      agree(first, parser(input)) && agree(first, build(schema)(input)),
+      isDeepStrictEqual(first, parser(input)) && isDeepStrictEqual(first, build(schema)(input)),
       'results differ',
       schema,
     )
@@ -350,17 +339,26 @@ export const properties = [
       const [p, q, r] = [build(schema), build(second), build(third)]
       const result = p(input)
       count('pipe', result)
-      if (!(input instanceof Fail))
-        insist(agree(pipe(unknown, p)(input), result), 'left identity', schema)
-      insist(agree(pipe(p, (value) => value)(input), result), 'right identity', schema)
-      insist(agree(pipe(pipe(p, q), r)(input), pipe(p, pipe(q, r))(input)), 'associativity', schema)
-      const received: unknown[] = []
-      const piped = pipe(p, (value) => (received.push(value), 'next'))(input)
+      insist(isDeepStrictEqual(pipe(unknown, p)(input), result), 'left identity', schema)
+      insist(isDeepStrictEqual(pipe(p, unknown)(input), result), 'right identity', schema)
       insist(
-        result instanceof Fail
-          ? agree(piped, result) && received.length === 0
-          : piped === 'next' && received.length === 1 && agree(received[0], result),
+        isDeepStrictEqual(pipe(pipe(p, q), r)(input), pipe(p, pipe(q, r))(input)),
+        'associativity',
+        schema,
+      )
+      const received: unknown[] = []
+      const piped = pipe(p, (value) => {
+        received.push(value)
+        return ok('next')
+      })(input)
+      insist(
+        isDeepStrictEqual(received, result.issues ? [] : [result.value]),
         'next must run exactly when the parser succeeds',
+        schema,
+      )
+      insist(
+        isDeepStrictEqual(piped, result.issues ? result : ok('next')),
+        'wrong pipe result',
         schema,
       )
     },
@@ -368,32 +366,31 @@ export const properties = [
 
   property(
     'union is its first member to match',
-    fc.array(schemas({ depth: 1 }), { maxLength: 4 }).chain((members) =>
+    fc.array(schemas({ depth: 1 }), { minLength: 1, maxLength: 4 }).chain((members) =>
       fc.record({
         members: fc.constant(members),
-        input:
-          members.length > 0 ? fc.oneof(...members.map((m) => inputs(m, { noise: 10 }))) : hostile,
+        input: fc.oneof(...members.map((m) => inputs(m, { noise: 10 }))),
       }),
     ),
     ({ members, input }) => {
       const parsers = members.map((member) => build(member))
-      count('first match', union(...parsers)(input))
       let calls = 0
-      const counted = parsers.map(
-        (parser): Parser<unknown> =>
-          (value) => (calls++, parser(value)),
-      )
+      const counted = parsers.map((parser): Parser => (value) => {
+        calls++
+        return parser(value)
+      })
       const actual = union(...counted)(input)
+      count('first match', actual)
       const results = parsers.map((parser) => parser(input))
-      const first = results.findIndex((result) => !(result instanceof Fail))
+      const first = results.findIndex((result) => !result.issues)
       insist(
         calls === (first < 0 ? parsers.length : first + 1),
         'members after a match must not run',
       )
       insist(
-        agree(
+        isDeepStrictEqual(
           actual,
-          first < 0 ? new Fail(results.flatMap((result) => issuesOf(result))) : results[first],
+          first < 0 ? { issues: results.flatMap((result) => result.issues ?? []) } : results[first],
         ),
         `not the first match, for ${members.map((member) => show(member)).join(' or ')}`,
       )
@@ -404,18 +401,22 @@ export const properties = [
     'parse returns the result, or throws every issue',
     cases({ depth: 2 }),
     ({ schema, input }) => {
-      const result = build(schema)(input)
+      const parser = build(schema)
+      const result = parser(input)
       count('parse', result)
-      let outcome: unknown
+      if (!result.issues) {
+        insist(
+          isDeepStrictEqual(parse(parser, input), result.value),
+          'parse gave another result',
+          schema,
+        )
+        return
+      }
       let error: unknown
       try {
-        outcome = parse(build(schema), input)
+        parse(parser, input)
       } catch (thrown) {
         error = thrown
-      }
-      if (!(result instanceof Fail)) {
-        insist(error === undefined && agree(outcome, result), 'parse gave another result', schema)
-        return
       }
       const lines = result.issues.map((i) =>
         i.path.length > 0 ? `${i.path.map(String).join('.')}: ${i.message}` : i.message,
@@ -425,7 +426,7 @@ export const properties = [
         `threw ${error}`,
         schema,
       )
-      insist(agree(error.cause, result), 'the cause is not the Fail', schema)
+      insist(isDeepStrictEqual(error.cause, result), 'the cause is not the Fail', schema)
     },
   ),
 
@@ -438,11 +439,12 @@ export const properties = [
       count('zod', ours)
       const theirs = toZod(schema).safeParse(input)
       insist(
-        theirs.success === !(ours instanceof Fail),
+        theirs.success === !ours.issues,
         `zod ${theirs.success ? 'accepts' : 'rejects'}`,
         schema,
       )
-      if (theirs.success) insist(sameContent(ours, theirs.data), 'zod gives another result', schema)
+      if (theirs.success && !ours.issues)
+        insist(sameContent(ours.value, theirs.data), 'zod gives another result', schema)
     },
   ),
 
@@ -454,29 +456,26 @@ export const properties = [
       count('valibot', ours)
       const theirs = v.safeParse(toValibot(schema), input)
       insist(
-        theirs.success === !(ours instanceof Fail),
+        theirs.success === !ours.issues,
         `valibot ${theirs.success ? 'accepts' : 'rejects'}`,
         schema,
       )
-      if (theirs.success)
-        insist(sameContent(ours, theirs.output), 'valibot gives another result', schema)
+      if (theirs.success && !ours.issues)
+        insist(sameContent(ours.value, theirs.output), 'valibot gives another result', schema)
     },
   ),
 ]
 
-const containsEmptyUnion = (schema: Schema): boolean => show(schema).includes('union()')
-
 /** Ignores prototypes, property attributes, and symbol and hidden keys. */
 function sameContent(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true
-  if (
-    typeof a !== 'object' ||
-    typeof b !== 'object' ||
-    !a ||
-    !b ||
-    Array.isArray(a) !== Array.isArray(b)
-  )
-    return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    // Array parsers read every index, including holes that Object.entries would skip.
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameContent(a[i], b[i])) return false
+    return true
+  }
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false
   const [x, y] = [new Map(Object.entries(a)), new Map(Object.entries(b))]
   return (
     x.size === y.size &&

@@ -5,6 +5,7 @@ import {
   literal,
   number,
   object,
+  ok,
   optional,
   pipe,
   record,
@@ -18,11 +19,15 @@ import {
 import { isTooLong, type Schema } from './model.ts'
 
 /** Shared by every call and frozen, so a parser that edits it throws. */
-const NEVER = fail('never', Object.freeze(['deep', 0]))
-Object.freeze(NEVER.issues.map(Object.freeze))
+const NEVER = fail('never', ['deep', 0])
+for (const issue of NEVER.issues) {
+  Object.freeze(issue.path)
+  Object.freeze(issue)
+}
 Object.freeze(NEVER.issues)
+Object.freeze(NEVER)
 
-export function build(schema: Schema, self?: Parser<unknown>): Parser<unknown> {
+export function build(schema: Schema, self?: Parser): Parser {
   const inner = (part: Schema) => build(part, self)
   switch (schema.kind) {
     case 'unknown':
@@ -49,7 +54,7 @@ export function build(schema: Schema, self?: Parser<unknown>): Parser<unknown> {
         Object.fromEntries(schema.branches.map((b) => [b.tag, inner(b.schema)])),
       )
     case 'recursive': {
-      const parser: Parser<unknown> = build(schema.body, (input) => parser(input))
+      const parser: Parser = build(schema.body, (input) => parser(input))
       return parser
     }
     case 'self':
@@ -65,20 +70,20 @@ export function build(schema: Schema, self?: Parser<unknown>): Parser<unknown> {
     case 'refine':
       switch (schema.rule) {
         case 'truthy':
-          return pipe(inner(schema.of), (v) => (v ? v : fail('falsy')))
+          return pipe(inner(schema.of), (v) => (v ? ok(v) : fail('falsy')))
         case 'short':
-          return pipe(inner(schema.of), (v) => (isTooLong(v) ? fail('too long') : v))
+          return pipe(inner(schema.of), (v) => (isTooLong(v) ? fail('too long') : ok(v)))
         case 'never':
           return pipe(inner(schema.of), () => NEVER)
       }
     case 'transform':
       switch (schema.into) {
         case 'wrapped':
-          return pipe(inner(schema.of), (v) => [v])
+          return pipe(inner(schema.of), (v) => ok([v]))
         case 'typeof':
-          return pipe(inner(schema.of), (v) => typeof v)
+          return pipe(inner(schema.of), (v) => ok(typeof v))
         case 'undefined':
-          return pipe(inner(schema.of), () => undefined)
+          return pipe(inner(schema.of), () => ok(undefined))
       }
   }
 }

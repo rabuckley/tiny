@@ -3,15 +3,17 @@ import {
   array,
   check,
   boolean,
-  Fail,
+  type Fail,
   fail,
   type Infer,
   literal,
   number,
   object,
+  ok,
   optional,
   parse,
   type Parser,
+  type Result,
   type Shape,
   pipe,
   record,
@@ -28,7 +30,7 @@ import { standard } from '../src/standard.ts'
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 
-type Output<P> = P extends Parser<unknown> ? Infer<P> : 'not a parser'
+type Output<P> = P extends Parser ? Infer<P> : 'not a parser'
 
 declare const outputOf: <P>(parser: P) => {
   is<Expected>(
@@ -105,17 +107,21 @@ outputOf(object({ a: unknown, b: anything, c: optional(unknown), d: optional(any
 outputOf(array(unknown)).is<unknown[]>()
 outputOf(union(string, unknown)).is<unknown>()
 
-outputOf(pipe(string, (s) => s.length)).is<number>()
-outputOf(pipe(string, (s) => (s ? s : fail('expected non-empty string')))).is<string>()
+// @ts-expect-error a successful result must carry its own issues discriminator
+array(() => ({ value: 1 }))
+outputOf(pipe(string, (s) => ok(s.length))).is<number>()
+outputOf(pipe(string, (s) => (s ? ok(s) : fail('expected non-empty string')))).is<string>()
 outputOf(pipe(unknown, string)).is<string>()
 
 type UserId = string & { readonly brand: 'UserId' }
-const userId = pipe(string, (s) => (s.startsWith('u_') ? (s as UserId) : fail('expected user id')))
+const userId = pipe(string, (s) =>
+  s.startsWith('u_') ? ok(s as UserId) : fail('expected user id'),
+)
 outputOf(userId).is<UserId>()
 outputOf(object({ id: userId })).is<{ id: UserId }>()
 
 declare const isHex: (value: string) => value is `#${string}`
-outputOf(pipe(string, (s) => (isHex(s) ? s : fail('expected hex colour')))).is<`#${string}`>()
+outputOf(pipe(string, (s) => (isHex(s) ? ok(s) : fail('expected hex colour')))).is<`#${string}`>()
 
 outputOf(check(string, (s) => s.length > 3, 'too short')).is<string>()
 outputOf(check(string, isHex, 'expected hex colour')).is<`#${string}`>()
@@ -123,8 +129,8 @@ outputOf(check(union(string, number), (v) => typeof v === 'string', 'expected te
 declare const isPromise: (value: unknown) => value is Promise<string>
 declare const isMaybePromise: (value: unknown) => value is PromiseLike<string> | null
 declare const isFactory: (value: unknown) => value is (() => Promise<string>) | null
-outputOf(check(unknown, isPromise, 'no')).is<unknown>()
-outputOf(check(unknown, isMaybePromise, 'no')).is<unknown>()
+outputOf(check(unknown, isPromise, 'no')).is<Promise<string>>()
+outputOf(check(unknown, isMaybePromise, 'no')).is<PromiseLike<string> | null>()
 outputOf(check(unknown, isFactory, 'no')).is<(() => Promise<string>) | null>()
 const atLeast = <T extends number>(parser: Parser<T>, least: number) =>
   check(parser, (n) => n >= least, 'too low')
@@ -135,7 +141,7 @@ outputOf(oneOf(['a', 'b'])).is<'a' | 'b'>()
 const constant =
   <T extends number>(n: T): Parser<T> =>
   () =>
-    n
+    ok(n)
 outputOf(constant(1)).is<1>()
 // @ts-expect-error a predicate cannot be asynchronous
 check(string, () => Promise.resolve(true), 'no')
@@ -144,50 +150,69 @@ check(string, () => {}, 'no')
 // @ts-expect-error or return a Fail
 check(string, (s) => (s ? true : fail('no')), 'no')
 
-// An asynchronous `pipe` step does not make a parser
-// @ts-expect-error
-array(pipe(string, (s) => Promise.resolve(s)))
-// @ts-expect-error
-pipe(string, (s) => Promise.resolve(s ? s : fail('no')))('x')
+// @ts-expect-error a transform must wrap a successful value
+pipe(string, (s) => s.length)
+// @ts-expect-error a pipe step must return its result synchronously
+pipe(string, (s) => Promise.resolve(s ? ok(s) : fail('no')))
 declare const thenable: PromiseLike<string>
 // @ts-expect-error nor does one that returns some other thenable
 array(pipe(string, () => thenable))
 // @ts-expect-error the promise can hide a failure on just one branch
-pipe(string, (s) => (s ? Promise.resolve(fail('no')) : null))('x')
+pipe(string, (s) => (s ? Promise.resolve(fail('no')) : ok(null)))('x')
 // @ts-expect-error mixed results include custom thenables too
-object({ value: pipe(string, (s) => (s ? s : thenable)) })
-outputOf(pipe(string, () => () => thenable)).is<() => PromiseLike<string>>()
-outputOf(pipe(string, () => ({ then: 1 }))).is<{ then: number }>()
+object({ value: pipe(string, (s) => (s ? ok(s) : thenable)) })
+outputOf(pipe(string, () => ok(thenable))).is<PromiseLike<string>>()
+outputOf(pipe(string, () => ok(() => thenable))).is<() => PromiseLike<string>>()
+outputOf(pipe(string, () => ok({ then: 1 }))).is<{ then: number }>()
 declare const scalar: string | number | null
-outputOf(pipe(string, () => scalar)).is<typeof scalar>()
-outputOf(array(() => scalar)).is<(typeof scalar)[]>()
-outputOf(pipe(string, (s) => s || null)).is<string | null>()
-outputOf(pipe(string, (s) => s || undefined)).is<string | undefined>()
-outputOf(pipe(string, (): unknown => 1)).is<unknown>()
-outputOf(pipe(string, (): any => 1)).is<any>()
+outputOf(pipe(string, () => ok(scalar))).is<typeof scalar>()
+outputOf(array(() => ok(scalar))).is<(typeof scalar)[]>()
+outputOf(pipe(string, (s) => (s ? ok(s) : ok(0)))).is<string | number>()
+const mixed = (x: unknown) => (x === null ? ok('a') : ok(0))
+const parsedMixed = parse(mixed, input)
+const exactMixed: Equal<typeof parsedMixed, string | number> = true
+outputOf(standard(mixed)).is<string | number>()
+outputOf(pipe(mixed, (x) => ok(x))).is<string | number>()
+outputOf(check(mixed, (x) => typeof x === 'string', 'expected text')).is<string>()
+outputOf(array(mixed)).is<(string | number)[]>()
+outputOf(object({ field: optional(mixed) })).is<{ field?: string | number }>()
+const entries = parse(record(mixed), input)
+const exactEntry: Equal<(typeof entries)[string], string | number> = true
+outputOf(pipe(string, (s) => ok(s || null))).is<string | null>()
+outputOf(pipe(string, (s) => ok(s || undefined))).is<string | undefined>()
+outputOf(pipe(string, () => ok(input))).is<unknown>()
+outputOf(pipe(string, () => ok<any>(1))).is<any>()
 outputOf(pipe(string, () => fail('no'))).is<never>()
-const same = <T>(parser: Parser<T>): Parser<T> => pipe(parser, (value) => value)
+const same = <T>(parser: Parser<T>): Parser<T> => pipe(parser, (value) => ok(value))
 outputOf(same(string)).is<string>()
+const withDefault =
+  <T>(parser: Parser<T>, fallback: T): Parser<T> =>
+  (value) =>
+    value === undefined ? ok(fallback) : parser(value)
+const map = <A, B>(parser: Parser<A>, transform: (value: A) => B): Parser<B> =>
+  pipe(parser, (value) => ok(transform(value)))
+outputOf(withDefault(string, 'guest')).is<string>()
+outputOf(map(string, (s) => s.length)).is<number>()
 const boxed = <T>(parser: Parser<T>) => object({ value: parser })
 outputOf(boxed(string)).is<{ value: string }>()
 const struct = <S extends Shape>(fields: S) => object(fields)
 outputOf(struct({ key: optional(number) })).is<{ key?: number }>()
-const either = <P extends readonly Parser<unknown>[]>(...items: P) => union(...items)
+const either = <P extends readonly Parser[]>(...items: P) => union(...items)
 outputOf(either(number, string)).is<number | string>()
 
 const later = () => Promise.resolve(fail('no'))
-const sometimes = (value: unknown) => (value === null ? null : thenable)
+const sometimes = (value: unknown) => (value === null ? ok(null) : thenable)
 // @ts-expect-error explicitly annotating a parser cannot opt in to async validation
 const declared: Parser<Promise<Fail>> = later
 // @ts-expect-error the first parser must be synchronous too
-pipe(later, () => 1)
+pipe(later, () => ok(1))
 // @ts-expect-error a predicate must receive the parsed value synchronously
 check(sometimes, () => true, 'no')
 // @ts-expect-error parse cannot throw a failure hidden in a promise
 void parse(later, input)
-// @ts-expect-error standard.validate would report success
+// @ts-expect-error standard still takes a synchronous parser
 standard(sometimes)
-// @ts-expect-error promise-valued items would be treated as successes
+// @ts-expect-error the item parser cannot return a promise
 array(sometimes)
 // @ts-expect-error every item parser must be synchronous
 tuple(unknown, later)
@@ -195,9 +220,9 @@ tuple(unknown, later)
 union(unknown, later)
 // @ts-expect-error every branch must be synchronous
 tagged('type', { a: unknown, b: sometimes })
-// @ts-expect-error promise-valued entries would be treated as successes
+// @ts-expect-error the entry parser cannot return a promise
 record(later)
-// @ts-expect-error promise-valued fields would be treated as successes
+// @ts-expect-error a field parser cannot return a promise
 object({ a: unknown, b: later })
 // @ts-expect-error structural optional fields also have to be synchronous
 object({ a: { optional: sometimes } })
@@ -205,14 +230,14 @@ object({ a: { optional: sometimes } })
 optional(later)
 
 // @ts-expect-error `next` receives the parsed type
-pipe(string, (n: number) => n)
+pipe(string, (n: number) => ok(n))
 
-outputOf((value: unknown) => (value instanceof Date ? value : fail('expected Date'))).is<Date>()
+outputOf((value: unknown) => (value instanceof Date ? ok(value) : fail('expected Date'))).is<Date>()
 // @ts-expect-error a parser must accept any input
-array((value: string) => value)
+array((value: string) => ok(value))
 
 type Tree = { value: number; children: Tree[] }
-const tree = (value: unknown): Tree | Fail => node(value)
+const tree = (value: unknown): Result<Tree> => node(value)
 const node = object({ value: number, children: array(tree) })
 outputOf(tree).is<Tree>()
 outputOf(node).is<{ value: number; children: Tree[] }>()
@@ -244,9 +269,9 @@ outputOf(tagged('type', maybeSquare)).is<Circle | Square>()
 
 const result = user(input)
 // @ts-expect-error it may be a Fail
-result.id
-if (result instanceof Fail) result.issues[0]?.path satisfies readonly PropertyKey[] | undefined
-else result satisfies User
+result.value.id
+if (result.issues) result.issues[0]?.path satisfies readonly PropertyKey[] | undefined
+else result.value satisfies User
 
 const parsedUser = parse(user, input)
 // Not `satisfies`, which lets `any` through
@@ -256,9 +281,9 @@ const parsedExactly: Equal<typeof parsedUser, User> = true
 type Report = { readonly issues: readonly { message: string; path: PropertyKey[] }[] }
 declare const report: Parser<Report>
 outputOf(report).is<Report>()
+outputOf(pipe(string, () => ok(fail('no')))).is<Fail>()
 outputOf(object({ report })).is<{ report: Report }>()
-// @ts-expect-error nor can one be passed off as a Fail
-const lookalike: Fail = { issues: [] }
+outputOf(() => ({ issues: [], value: 1 })).is<never>()
 
 // `optional` marks a key; it is not a parser
 // @ts-expect-error

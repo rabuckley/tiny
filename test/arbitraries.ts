@@ -1,6 +1,5 @@
 import * as fc from 'fast-check'
 import { runInNewContext } from 'node:vm'
-import { Fail } from '../src/index.ts'
 import { show, type Branch, type Kind, type Primitive, type Schema } from './model.ts'
 
 const symbol = Symbol('s')
@@ -15,6 +14,8 @@ const hostileKeys = [
   '__defineGetter__',
   'prototype',
   'then',
+  'issues',
+  'value',
   '01',
   '1.5',
   '4294967295',
@@ -268,9 +269,10 @@ const strange = fc.constantFrom<unknown[]>(
   (function (..._: unknown[]) {
     return arguments
   })('a', 1),
-  Object.freeze(
-    new Fail([{ message: 'a Fail as input', path: ['x', 1, symbol], code: 'c', values: [1] }]),
-  ),
+  Object.freeze({
+    issues: [{ message: 'a Fail as input', path: ['x', 1, symbol], code: 'c', values: [1] }],
+  }),
+  Object.freeze({ value: undefined }),
 )
 
 export const hostile: fc.Arbitrary<unknown> = fc.oneof(
@@ -328,7 +330,7 @@ export function inputs(schema: Schema, options: InputOptions): fc.Arbitrary<unkn
   const matching = (): fc.Arbitrary<unknown> => {
     switch (schema.kind) {
       case 'unknown':
-        return noise === 0 ? anyPrimitive : stray
+        return stray
       case 'string':
         return fc.string({ maxLength: 4 })
       case 'number':

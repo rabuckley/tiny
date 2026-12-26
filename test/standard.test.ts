@@ -2,12 +2,12 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { describe, expect, expectTypeOf, test } from 'vitest'
 import {
   array,
-  Fail,
   fail,
   type Infer,
   literal,
   number,
   object,
+  ok,
   optional,
   parse,
   type Parser,
@@ -16,7 +16,7 @@ import {
 } from '../src/index.ts'
 import { standard } from '../src/standard.ts'
 
-const user = object({ name: string, age: optional(pipe(string, Number)) })
+const user = object({ name: string, age: optional(pipe(string, (s) => ok(Number(s)))) })
 type User = { name: string; age?: number }
 const schema = standard(user)
 
@@ -27,12 +27,13 @@ describe('the ~standard property', () => {
 
   test('success carries the parsed value and no issues', () => {
     const result = schema['~standard'].validate({ name: 'a', age: '1' })
-    expect(result).toStrictEqual({ value: { name: 'a', age: 1 } })
+    expect(result).toStrictEqual({ value: { name: 'a', age: 1 }, issues: undefined })
   })
 
   test('success is recognisable even when the value is undefined', () => {
     expect(standard(literal(undefined))['~standard'].validate(undefined)).toStrictEqual({
       value: undefined,
+      issues: undefined,
     })
   })
 
@@ -48,14 +49,14 @@ describe('the ~standard property', () => {
   })
 
   test('a Fail without issues is still a failure', () => {
-    const result = standard(() => new Fail([]))['~standard'].validate(1)
+    const result = standard(() => ({ issues: [] }))['~standard'].validate(1)
     expect(result).toStrictEqual({ issues: [] })
   })
 })
 
 describe('the wrapped parser', () => {
   test('still works as a parser, alone and inside others', () => {
-    expect(schema({ name: 'a' })).toStrictEqual({ name: 'a' })
+    expect(schema({ name: 'a' })).toStrictEqual(ok({ name: 'a' }))
     expect(parse(array(schema), [{ name: 'a' }])).toStrictEqual([{ name: 'a' }])
     expect(object({ user: schema, by: optional(schema) })({ user: 1 })).toStrictEqual(
       fail('expected object', ['user']),
@@ -71,6 +72,7 @@ describe('the wrapped parser', () => {
   test('can be wrapped again', () => {
     expect(standard(schema)['~standard'].validate({ name: 'a' })).toStrictEqual({
       value: { name: 'a' },
+      issues: undefined,
     })
   })
 })

@@ -5,7 +5,7 @@ import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
 import { samples } from '../bench/fixtures/samples.ts'
 
-const GZIP_BUDGET = 1352
+const GZIP_BUDGET = 1465
 const assert: AssertStrict = new Assert({ strict: true, skipPrototype: true })
 
 const root = fileURLToPath(new URL('..', import.meta.url))

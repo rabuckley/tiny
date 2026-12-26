@@ -1,15 +1,10 @@
-import { type Issue, type Parser } from './index.js';
+import type { Infer, Parser } from './index.js';
 /** Version 1 of https://standardschema.dev. */
 export interface StandardSchema<T> {
     readonly '~standard': {
         readonly version: 1;
         readonly vendor: string;
-        readonly validate: (value: unknown) => {
-            readonly value: T;
-            readonly issues?: undefined;
-        } | {
-            readonly issues: readonly Issue[];
-        };
+        readonly validate: Parser<T>;
         readonly types?: {
             readonly input: unknown;
             readonly output: T;
@@ -17,4 +12,4 @@ export interface StandardSchema<T> {
     };
 }
 /** Leaves `parser` unchanged. */
-export declare const standard: <T>(parser: Parser<T>) => Parser<T> & StandardSchema<T>;
+export declare const standard: <P extends Parser>(parser: P) => Parser<Infer<P>> & StandardSchema<Infer<P>>;

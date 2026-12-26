@@ -17,8 +17,6 @@
     // TypeScript covers these, and allows exhaustive switches and a type and value that share a name.
     "typescript/consistent-return": "off",
     "no-redeclare": "off",
-    // `Fail` has a private member that makes its type nominal.
-    "no-unused-private-class-members": "off",
     // Turning `unknown` into a type is what this library is for.
     "typescript/no-unsafe-type-assertion": "off",
     // Most library types cannot meet it.
