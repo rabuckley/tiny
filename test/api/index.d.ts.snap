@@ -21,7 +21,20 @@ declare class Failure {
 export declare const Fail: typeof Failure;
 /** `path` locates the value at fault, relative to the input of the parser that fails. */
 export declare const fail: (message: string, path?: readonly PropertyKey[], data?: IssueData) => Fail;
-export type Parser<T> = (input: unknown) => T | Fail;
+type Sync<T> = T & ([Extract<T, PromiseLike<unknown>>] extends [never] ? unknown : {
+    valueOf(): unknown;
+    then?: never;
+});
+type Step<A, T> = ((value: A) => Sync<T> | Fail) & ((value: A) => T | Fail);
+export type Parser<T> = Step<unknown, T>;
+type Parsers<T> = {
+    [K in keyof T]: Parser<T[K]>;
+};
+type Fields<T> = {
+    [K in keyof T]: Parser<T[K]> | (Optional<T[K]> & {
+        [Symbol.hasInstance]?: never;
+    });
+};
 export type Infer<P extends Parser<unknown>> = P extends (input: unknown) => infer R ? Exclude<R, Fail> : never;
 export declare const unknown: Parser<unknown>;
 export declare const string: Parser<string>;
@@ -35,17 +48,13 @@ export type AsyncStep = {
     readonly error: 'pipe steps must be synchronous';
 };
 type Pipe = {
-    <A, B extends {
-        valueOf(): unknown;
-        then?: undefined;
-    }>(parser: Parser<A>, next: (value: A) => B | Fail): Parser<B>;
-    <A>(parser: Parser<A>, next: (value: A) => PromiseLike<unknown> | Fail): AsyncStep;
-    <A, B>(parser: Parser<A>, next: (value: A) => B | Fail): Parser<B>;
+    <A, B>(parser: Parser<A>, next: Step<Sync<A>, B>): Parser<B>;
+    <A>(parser: Parser<A>, next: (value: Sync<A>) => PromiseLike<unknown> | Fail): AsyncStep;
 };
 export declare const pipe: Pipe;
 /** Rejects unless `ok` returns exactly `true`. */
 export declare const check: {
-    <A, B extends A>(parser: Parser<A>, ok: (value: A) => value is B, message: string, path?: readonly PropertyKey[], data?: IssueData): Parser<B>;
+    <A, B extends A>(parser: Parser<A>, ok: (value: A) => value is B, message: string, path?: readonly PropertyKey[], data?: IssueData): Parser<[B] extends [Sync<B>] ? B : A>;
     <A>(parser: Parser<A>, ok: (value: A) => boolean, message: string, path?: readonly PropertyKey[], data?: IssueData): Parser<A>;
 };
 /**
@@ -54,7 +63,7 @@ export declare const check: {
  * In a recursive schema, object members that recurse through the same key can take time exponential in
  * the depth. Use `tagged` for those.
  */
-export declare const union: <P extends readonly Parser<unknown>[]>(...parsers: P) => Parser<Infer<P[number]>>;
+export declare const union: <P extends readonly Parser<unknown>[], T extends readonly unknown[] = InferTuple<P>>(...parsers: P & Parsers<T>) => Parser<Infer<P[number]>>;
 type Named<T> = {
     readonly [key: string]: T;
     readonly [key: symbol]: never;
@@ -63,12 +72,12 @@ type Named<T> = {
  * Runs the branch named by the input's own `key` property. The branch parses the whole input, so a
  * strict `object` must declare `key` too.
  */
-export declare const tagged: <const B extends Named<Parser<unknown>>>(key: string, branches: B) => Parser<Infer<B[keyof B]>>;
+export declare const tagged: <const B extends Named<Parser<unknown>>, T = InferShape<B>>(key: string, branches: B & Parsers<T>) => Parser<Infer<B[keyof B]>>;
 export declare const array: <T>(parser: Parser<T>) => Parser<T[]>;
 export type InferTuple<P extends readonly Parser<unknown>[]> = {
     -readonly [I in keyof P]: Infer<P[I]>;
 };
-export declare const tuple: <const P extends readonly Parser<unknown>[]>(...parsers: P) => Parser<InferTuple<P>>;
+export declare const tuple: <const P extends readonly Parser<unknown>[], T extends readonly unknown[] = InferTuple<P>>(...parsers: P & Parsers<T>) => Parser<InferTuple<P>>;
 export type Optional<T> = {
     readonly optional: Parser<T>;
 };
@@ -95,7 +104,7 @@ export type InferShape<S extends Shape> = {
  *
  * Rejects any object whose prototype has its own prototype, such as a `Map`, `Date` or class instance.
  */
-export declare const object: <const S extends Shape>(shape: S, unknownKeys?: 'strip') => Parser<InferShape<S>>;
+export declare const object: <const S extends Shape, T = InferShape<S>>(shape: S & Fields<T>, unknownKeys?: 'strip') => Parser<InferShape<S>>;
 type Dictionary<T> = Record<string, T> & Partial<Record<Methods, T>>;
 /** Accepts any keys and returns a dictionary with no inherited properties. */
 export declare const record: <T>(parser: Parser<T>) => Parser<Dictionary<T>>;

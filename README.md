@@ -326,9 +326,10 @@ These are all the built-in keys. They will not change without a major version.
 
 - **`pipe` returns whatever your function returns.** `pipe(string, (s) => s.length > 3)` is a schema for `boolean`, and a
   `fail(...)` that is not returned does nothing. To test a value, use `check`.
-- **Parsing is synchronous.** Do asynchronous checks afterwards. TypeScript rejects a `check` whose test
-  returns a promise. A `pipe` whose function returns a promise compiles, but its result is not a schema,
-  so TypeScript rejects any use of it.
+- **Parsing is synchronous.** Do asynchronous checks afterwards. TypeScript checks for promise
+  results in custom parsers and `pipe` steps, even when just one branch returns a promise. A fully
+  asynchronous `pipe` step produces an unusable `AsyncStep` type. JavaScript and types such as `any`
+  or `unknown` can hide promises. At runtime tiny never awaits them.
 - **Your functions should be pure.** The library does not guarantee how often, or in what
   order, it calls them. Parsers and input getters must leave prototypes unchanged during a call.
   The parser checks for inherited names before it reads the input values.

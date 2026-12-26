@@ -30,7 +30,25 @@ export const Fail: typeof Failure = ((globalThis as { [key: symbol]: typeof Fail
 export const fail = (message: string, path: readonly PropertyKey[] = [], data?: IssueData): Fail =>
   new Fail([{ message, path, ...data }])
 
-export type Parser<T> = (input: unknown) => T | Fail
+// The fallback lets TypeScript prove that a generic such as T extends number is synchronous
+// even when it cannot yet evaluate Extract. The valueOf member admits primitives.
+type Sync<T> = T &
+  ([Extract<T, PromiseLike<unknown>>] extends [never]
+    ? unknown
+    : { valueOf(): unknown; then?: never })
+
+// Infer the whole result from the second signature. Inferring through Sync alone can
+// pick just one member of a union, even when all its members are synchronous.
+type Step<A, T> = ((value: A) => Sync<T> | Fail) & ((value: A) => T | Fail)
+
+export type Parser<T> = Step<unknown, T>
+
+// Infer each output separately, before a sibling returning unknown can hide a promise.
+type Parsers<T> = { [K in keyof T]: Parser<T[K]> }
+// Functions run as parsers even if they also expose an `optional` property.
+type Fields<T> = {
+  [K in keyof T]: Parser<T[K]> | (Optional<T[K]> & { [Symbol.hasInstance]?: never })
+}
 
 export type Infer<P extends Parser<unknown>> = P extends (input: unknown) => infer R
   ? Exclude<R, Fail>
@@ -60,21 +78,17 @@ const failOneOf = (options: readonly unknown[]) => {
 /** Compares as `Array.prototype.includes` does, so `NaN` matches itself. */
 export const literal = <const T extends readonly Primitive[]>(...values: T): Parser<T[number]> => {
   const reject = failOneOf(values)
-  return (input) => (values.includes(input as Primitive) ? (input as T[number]) : reject())
+  return (input) => (values.includes(input as Primitive) ? (input as Sync<T[number]>) : reject())
 }
 
 export type AsyncStep = { readonly error: 'pipe steps must be synchronous' }
 
 type Pipe = {
-  <A, B extends { valueOf(): unknown; then?: undefined }>(
-    parser: Parser<A>,
-    next: (value: A) => B | Fail,
-  ): Parser<B>
-  <A>(parser: Parser<A>, next: (value: A) => PromiseLike<unknown> | Fail): AsyncStep
-  <A, B>(parser: Parser<A>, next: (value: A) => B | Fail): Parser<B>
+  <A, B>(parser: Parser<A>, next: Step<Sync<A>, B>): Parser<B>
+  <A>(parser: Parser<A>, next: (value: Sync<A>) => PromiseLike<unknown> | Fail): AsyncStep
 }
 
-export const pipe = (<A, B>(parser: Parser<A>, next: (value: A) => B | Fail): Parser<B> =>
+export const pipe = (<A, B>(parser: Parser<A>, next: (value: A) => Sync<B> | Fail): Parser<B> =>
   (input) => {
     const result = parser(input)
     return result instanceof Fail ? result : next(result)
@@ -88,7 +102,7 @@ export const check: {
     message: string,
     path?: readonly PropertyKey[],
     data?: IssueData,
-  ): Parser<B>
+  ): Parser<[B] extends [Sync<B>] ? B : A>
   <A>(
     parser: Parser<A>,
     ok: (value: A) => boolean,
@@ -113,12 +127,14 @@ export const check: {
  * the depth. Use `tagged` for those.
  */
 export const union =
-  <P extends readonly Parser<unknown>[]>(...parsers: P): Parser<Infer<P[number]>> =>
+  <P extends readonly Parser<unknown>[], T extends readonly unknown[] = InferTuple<P>>(
+    ...parsers: P & Parsers<T>
+  ): Parser<Infer<P[number]>> =>
   (input) => {
     let issues: readonly Issue[] = []
     for (const parser of parsers) {
       const result = parser(input)
-      if (!(result instanceof Fail)) return result as Infer<P[number]>
+      if (!(result instanceof Fail)) return result as Sync<Infer<P[number]>>
       issues = issues.concat(result.issues)
     }
     return new Fail(issues)
@@ -142,9 +158,9 @@ const names = (shape: object) =>
  * Runs the branch named by the input's own `key` property. The branch parses the whole input, so a
  * strict `object` must declare `key` too.
  */
-export const tagged = <const B extends Named<Parser<unknown>>>(
+export const tagged = <const B extends Named<Parser<unknown>>, T = InferShape<B>>(
   key: string,
-  branches: B,
+  branches: B & Parsers<T>,
 ): Parser<Infer<B[keyof B]>> => {
   const tags = names(branches)
   const parsers = new Map<unknown, Parser<unknown>>()
@@ -152,7 +168,7 @@ export const tagged = <const B extends Named<Parser<unknown>>>(
   const reject = failOneOf(tags)
   return (input) => {
     const parser = parsers.get(hasOwn(input ?? {}, key) && (input as Record<string, unknown>)[key])
-    return parser ? (parser(input) as Infer<B[keyof B]> | Fail) : reject([key])
+    return parser ? (parser(input) as Sync<Infer<B[keyof B]>> | Fail) : reject([key])
   }
 }
 
@@ -219,12 +235,15 @@ export type InferTuple<P extends readonly Parser<unknown>[]> = {
   -readonly [I in keyof P]: Infer<P[I]>
 }
 
-export const tuple = <const P extends readonly Parser<unknown>[]>(
-  ...parsers: P
+export const tuple = <
+  const P extends readonly Parser<unknown>[],
+  T extends readonly unknown[] = InferTuple<P>,
+>(
+  ...parsers: P & Parsers<T>
 ): Parser<InferTuple<P>> =>
   limitDepth((input) =>
     Array.isArray(input) && input.length === parsers.length
-      ? (parseItems(input, parsers.length, (i) => parsers[i]!) as InferTuple<P> | Fail)
+      ? (parseItems(input, parsers.length, (i) => parsers[i]!) as Sync<InferTuple<P>> | Fail)
       : fail(`expected array of length ${parsers.length}`, [], {
           values: [parsers.length],
           code: 'expected length',
@@ -265,8 +284,8 @@ export type InferShape<S extends Shape> = {
  *
  * Rejects any object whose prototype has its own prototype, such as a `Map`, `Date` or class instance.
  */
-export const object = <const S extends Shape>(
-  shape: S,
+export const object = <const S extends Shape, T = InferShape<S>>(
+  shape: S & Fields<T>,
   unknownKeys?: 'strip',
 ): Parser<InferShape<S>> => plainObject(shape, unknownKeys) as Parser<InferShape<S>>
 

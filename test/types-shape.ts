@@ -28,6 +28,9 @@ check<Equal<Infer<typeof c>, { a: string; b?: number }>>()
 
 const both = object({ a: Object.assign((input: unknown) => string(input), { optional: number }) })
 check<Equal<Infer<typeof both>, { a: string }>>()
+const asyncField = Object.assign(() => Promise.resolve(1), { optional: number })
+// @ts-expect-error a callable field is always used as the parser itself
+object({ a: asyncField })
 
 const plain = object({ a: string, b: optional(number) })
 check<Equal<Infer<typeof plain>, { a: string; b?: number }>>()

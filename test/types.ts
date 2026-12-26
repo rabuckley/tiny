@@ -12,6 +12,7 @@ import {
   optional,
   parse,
   type Parser,
+  type Shape,
   pipe,
   record,
   string,
@@ -20,6 +21,7 @@ import {
   union,
   unknown,
 } from '../src/index.ts'
+import { standard } from '../src/standard.ts'
 
 // Unlike mutual assignability, this tells apart `any`, `readonly`, optional keys and intersections
 // that have not been flattened.
@@ -118,9 +120,23 @@ outputOf(pipe(string, (s) => (isHex(s) ? s : fail('expected hex colour')))).is<`
 outputOf(check(string, (s) => s.length > 3, 'too short')).is<string>()
 outputOf(check(string, isHex, 'expected hex colour')).is<`#${string}`>()
 outputOf(check(union(string, number), (v) => typeof v === 'string', 'expected text')).is<string>()
+declare const isPromise: (value: unknown) => value is Promise<string>
+declare const isMaybePromise: (value: unknown) => value is PromiseLike<string> | null
+declare const isFactory: (value: unknown) => value is (() => Promise<string>) | null
+outputOf(check(unknown, isPromise, 'no')).is<unknown>()
+outputOf(check(unknown, isMaybePromise, 'no')).is<unknown>()
+outputOf(check(unknown, isFactory, 'no')).is<(() => Promise<string>) | null>()
 const atLeast = <T extends number>(parser: Parser<T>, least: number) =>
   check(parser, (n) => n >= least, 'too low')
 outputOf(atLeast(number, 1)).is<number>()
+const oneOf = <T extends string>(keys: readonly T[]) =>
+  check(string, (s): s is T => keys.includes(s as T), 'invalid')
+outputOf(oneOf(['a', 'b'])).is<'a' | 'b'>()
+const constant =
+  <T extends number>(n: T): Parser<T> =>
+  () =>
+    n
+outputOf(constant(1)).is<1>()
 // @ts-expect-error a predicate cannot be asynchronous
 check(string, () => Promise.resolve(true), 'no')
 // @ts-expect-error or return nothing
@@ -136,6 +152,15 @@ pipe(string, (s) => Promise.resolve(s ? s : fail('no')))('x')
 declare const thenable: PromiseLike<string>
 // @ts-expect-error nor does one that returns some other thenable
 array(pipe(string, () => thenable))
+// @ts-expect-error the promise can hide a failure on just one branch
+pipe(string, (s) => (s ? Promise.resolve(fail('no')) : null))('x')
+// @ts-expect-error mixed results include custom thenables too
+object({ value: pipe(string, (s) => (s ? s : thenable)) })
+outputOf(pipe(string, () => () => thenable)).is<() => PromiseLike<string>>()
+outputOf(pipe(string, () => ({ then: 1 }))).is<{ then: number }>()
+declare const scalar: string | number | null
+outputOf(pipe(string, () => scalar)).is<typeof scalar>()
+outputOf(array(() => scalar)).is<(typeof scalar)[]>()
 outputOf(pipe(string, (s) => s || null)).is<string | null>()
 outputOf(pipe(string, (s) => s || undefined)).is<string | undefined>()
 outputOf(pipe(string, (): unknown => 1)).is<unknown>()
@@ -143,6 +168,41 @@ outputOf(pipe(string, (): any => 1)).is<any>()
 outputOf(pipe(string, () => fail('no'))).is<never>()
 const same = <T>(parser: Parser<T>): Parser<T> => pipe(parser, (value) => value)
 outputOf(same(string)).is<string>()
+const boxed = <T>(parser: Parser<T>) => object({ value: parser })
+outputOf(boxed(string)).is<{ value: string }>()
+const struct = <S extends Shape>(fields: S) => object(fields)
+outputOf(struct({ key: optional(number) })).is<{ key?: number }>()
+const either = <P extends readonly Parser<unknown>[]>(...items: P) => union(...items)
+outputOf(either(number, string)).is<number | string>()
+
+const later = () => Promise.resolve(fail('no'))
+const sometimes = (value: unknown) => (value === null ? null : thenable)
+// @ts-expect-error explicitly annotating a parser cannot opt in to async validation
+const declared: Parser<Promise<Fail>> = later
+// @ts-expect-error the first parser must be synchronous too
+pipe(later, () => 1)
+// @ts-expect-error a predicate must receive the parsed value synchronously
+check(sometimes, () => true, 'no')
+// @ts-expect-error parse cannot throw a failure hidden in a promise
+void parse(later, input)
+// @ts-expect-error standard.validate would report success
+standard(sometimes)
+// @ts-expect-error promise-valued items would be treated as successes
+array(sometimes)
+// @ts-expect-error every item parser must be synchronous
+tuple(unknown, later)
+// @ts-expect-error every member must be synchronous even beside unknown
+union(unknown, later)
+// @ts-expect-error every branch must be synchronous
+tagged('type', { a: unknown, b: sometimes })
+// @ts-expect-error promise-valued entries would be treated as successes
+record(later)
+// @ts-expect-error promise-valued fields would be treated as successes
+object({ a: unknown, b: later })
+// @ts-expect-error structural optional fields also have to be synchronous
+object({ a: { optional: sometimes } })
+// @ts-expect-error async parsers cannot be made optional
+optional(later)
 
 // @ts-expect-error `next` receives the parsed type
 pipe(string, (n: number) => n)
