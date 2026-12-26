@@ -39,6 +39,9 @@ const promises: Record<string, Break[] | string> = {
       to: 'return issues ? new Fail(issues) : Object.keys(output).every((key) => output[key] === (input as any)[key]) ? input : output\n  }',
     },
   ],
+  'Two copies of the library share one `Fail`.': [
+    { from: "Symbol.for('tiny.Fail')", to: "Symbol('tiny.Fail')" },
+  ],
   'Each container reports at most 100 issues,': [
     uncapped('missing key'),
     uncapped('unexpected key'),
@@ -101,7 +104,7 @@ const promises: Record<string, Break[] | string> = {
 }
 
 export function brokenPromises(read: (file: string) => string) {
-  const [, section] = /^## Behaviour worth knowing\n([\s\S]*?)^## /mu.exec(read('README.md')) ?? []
+  const [, section] = /^## Edge cases and limits\n([\s\S]*?)^## /mu.exec(read('README.md')) ?? []
   const made = Array.from(section?.matchAll(/^- \*\*([\s\S]+?)\*\*/gmu) ?? [], ([, text]) => text!)
   const listed = Object.keys(promises)
   const strays = [
