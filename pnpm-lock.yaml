@@ -206,6 +206,16 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  testing:
+    dependencies:
+      fast-check:
+        specifier: ^5.0.1
+        version: 5.0.1
+    devDependencies:
+      typescript:
+        specifier: 7.1.2
+        version: 7.1.2
+
 packages:
 
   '@esbuild/aix-ppc64@0.28.2':

@@ -1,0 +1,25 @@
+{
+  "name": "@rabuckley/sequences",
+  "version": "0.0.0",
+  "private": true,
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  },
+  "peerDependencies": {
+    "fast-check": "^5.0.1"
+  }
+}

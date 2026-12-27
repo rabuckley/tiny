@@ -40,7 +40,7 @@
     "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "check": "pnpm format:check && pnpm build && pnpm lint && pnpm typecheck && pnpm test"
+    "check": "pnpm format:check && pnpm build && pnpm --dir testing build && pnpm lint && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "@standard-schema/spec": "1.1.0",

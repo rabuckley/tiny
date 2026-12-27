@@ -42,7 +42,7 @@
     },
     {
       // These tests pass odd values and wrongly typed arguments on purpose.
-      "files": ["test/**"],
+      "files": ["test/**", "testing/*.test.ts"],
       "rules": {
         "max-classes-per-file": "off",
         "oxc/no-map-spread": "off",
