@@ -3,9 +3,11 @@ import { test } from 'vitest'
 import {
   array,
   fail,
+  type Issue,
   number,
   object,
   ok,
+  optional,
   type Parser,
   pipe,
   string,
@@ -89,6 +91,43 @@ test('a failed, cyclic or throwing parse leaves shared inputs reusable', () => {
           )
           break
       }
+    }
+  }
+})
+
+test('required and optional keys distinguish absence from an own undefined value', () => {
+  const keys = ['ordinary', 'toString', '__proto__']
+  const fields = sequencesOf(finite('present', 'undefined', 'hidden', 'inherited', 'absent'))
+  for (const required of sequencesOf(finite(true, false)).ofLength(keys.length)) {
+    const shape = Object.fromEntries(
+      keys.map((key, i) => [key, required[i]! ? number : optional(number)]),
+    )
+    const parse = object(shape)
+    for (const states of fields.ofLength(keys.length)) {
+      const prototype = Object.create(null)
+      const input = Object.create(prototype)
+      const output = Object.create(null)
+      const invalid: Issue[] = []
+      const missing: Issue[] = []
+      keys.forEach((key, i) => {
+        const state = states[i]
+        if (state === 'present') {
+          input[key] = i
+          output[key] = i
+        } else if (state === 'undefined') {
+          input[key] = undefined
+          invalid.push({ message: 'expected number', path: [key] })
+        } else {
+          if (state === 'hidden') Object.defineProperty(input, key, { value: i })
+          if (state === 'inherited') prototype[key] = i
+          if (required[i]!) missing.push({ message: 'missing key', path: [key] })
+        }
+      })
+      const issues = [...invalid, ...missing]
+      const context = keys
+        .map((key, i) => `${key}${required[i]! ? '' : '?'}=${states[i]}`)
+        .join(', ')
+      assert.deepStrictEqual(parse(input), issues.length > 0 ? { issues } : ok(output), context)
     }
   }
 })
