@@ -172,6 +172,8 @@ const testsPass = (copy: string, timeout: number): Promise<{ passed: boolean; ou
         '--bail=1',
         '--pool=threads',
         '--maxWorkers=1',
+        // Concurrent mutation workers make wall-clock limits unreliable. pnpm check runs these.
+        '--exclude=test/cost.test.ts',
         '--exclude=test/readme.test.ts',
         '--exclude=test/consumer.test.ts',
         ...process.argv.slice(2),

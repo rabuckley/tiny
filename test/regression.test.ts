@@ -125,16 +125,6 @@ test("the length of keys does not hide a container's own issues", () => {
   expect(object({})(input).issues?.map(({ path }) => path[0])).toEqual(keys)
 })
 
-test('many deep branches side by side are rejected quickly', () => {
-  const nested: Parser = (input) => array(nested)(input)
-  const branch = '['.repeat(450) + '0,'.repeat(100) + '0' + ']'.repeat(450)
-  const input = JSON.parse(`[${Array(200).fill(branch).join()}]`)
-  const start = performance.now()
-  expect(nested(input).issues).toBeDefined()
-  // Takes several seconds if the length of paths does not count towards the limit.
-  expect(performance.now() - start).toBeLessThan(1_500)
-})
-
 test('a union moves on to its next member when one is nested too deeply', () => {
   const Deep: Parser = array((input) => Deep(input))
   const deepOrOne = union(
@@ -147,21 +137,6 @@ test('a union moves on to its next member when one is nested too deeply', () => 
   // The README documents this. Without the limit, `Deep` would accept.
   expect(deepOrOne(nest(501))).toEqual(ok(1))
   expect(pipe(deepOrOne, number)(nest(501))).toEqual(ok(1))
-})
-
-test('keys named like the members of Object.prototype do not make a large record slow', () => {
-  const entries = Array.from({ length: 200_000 }, (_, i) => [`k${i}`, 0] as const)
-  const names = Object.getOwnPropertyNames(Object.prototype).map((name) => [name, 0] as const)
-  const time = (input: unknown) => {
-    const start = performance.now()
-    expect(record(number)(input).issues).toBeUndefined()
-    return performance.now() - start
-  }
-  const plain = Object.fromEntries(entries)
-  const inherited = Object.fromEntries([...entries, ...names])
-  time(plain)
-  // Copying the output for each name would take over ten times as long.
-  expect(time(inherited)).toBeLessThan(8 * time(plain))
 })
 
 /** Stands in for freezing `Object.prototype`, which cannot be undone. */

@@ -73,9 +73,10 @@ test.for(Object.keys(kinds))(
       try {
         parse(parser, input)
       } catch (error) {
-        if (!(error instanceof TypeError)) throw error
+        if (!(error instanceof TypeError) || !error.cause) throw error
+        return performance.now() - start
       }
-      return performance.now() - start
+      throw new Error(`${name} accepted an invalid input`)
     }
 
     const slow: string[] = []
@@ -97,3 +98,27 @@ test.for(Object.keys(kinds))(
     expect(slow).toEqual([])
   },
 )
+
+test('many deep branches side by side are rejected quickly', () => {
+  const branch = '['.repeat(450) + '0,'.repeat(100) + '0' + ']'.repeat(450)
+  const input = JSON.parse(`[${Array(200).fill(branch).join()}]`)
+  const start = performance.now()
+  expect(List(input).issues).toBeDefined()
+  // Takes several seconds if the length of paths does not count towards the limit.
+  expect(performance.now() - start).toBeLessThan(1_500)
+})
+
+test('keys named like the members of Object.prototype do not make a large record slow', () => {
+  const ordinary = Array.from({ length: 200_000 }, (_, i) => [`k${i}`, 0] as const)
+  const names = Object.getOwnPropertyNames(Object.prototype).map((name) => [name, 0] as const)
+  const time = (input: unknown) => {
+    const start = performance.now()
+    expect(record(number)(input).issues).toBeUndefined()
+    return performance.now() - start
+  }
+  const plain = Object.fromEntries(ordinary)
+  const inherited = Object.fromEntries([...ordinary, ...names])
+  time(plain)
+  // Copying the output for each name would take over ten times as long.
+  expect(time(inherited)).toBeLessThan(8 * time(plain))
+})
