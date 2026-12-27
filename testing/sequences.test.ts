@@ -2,7 +2,7 @@ import * as fc from 'fast-check'
 import { expect, expectTypeOf, test } from 'vitest'
 import {
   finite,
-  type Search,
+  type IndexedSearch,
   sequences,
   sequencesBy,
   sequencesOf,
@@ -20,16 +20,16 @@ const layers = sequences({
 test('all searches infer the same steps from the arbitraries', () => {
   type Layer = { kind: 'array' } | { kind: 'field'; value: string }
   expectTypeOf<StepOf<typeof layers>>().toEqualTypeOf<Layer>()
-  expectTypeOf(layers.through(0)).toEqualTypeOf<Search<Layer[]>>()
-  expectTypeOf(layers.ofLength(0)).toEqualTypeOf<Search<Layer[]>>()
+  expectTypeOf(layers.through(0)).toEqualTypeOf<IndexedSearch<Layer[]>>()
+  expectTypeOf(layers.ofLength(0)).toEqualTypeOf<IndexedSearch<Layer[]>>()
   expectTypeOf(layers.arbitrary()).toEqualTypeOf<fc.Arbitrary<Layer[]>>()
-  expectTypeOf(layers.shapesThrough(0)).toEqualTypeOf<Search<Shape<Layer>>>()
-  expectTypeOf(layers.shapesOfLength(0)).toEqualTypeOf<Search<Shape<Layer>>>()
+  expectTypeOf(layers.shapesThrough(0)).toEqualTypeOf<IndexedSearch<Shape<Layer>>>()
+  expectTypeOf(layers.shapesOfLength(0)).toEqualTypeOf<IndexedSearch<Shape<Layer>>>()
   const shape = layers.shape(['field'] as const)
   expectTypeOf(shape).toEqualTypeOf<Shape<Layer>>()
   expectTypeOf(shape.kinds).toEqualTypeOf<readonly Layer['kind'][]>()
   expectTypeOf(shape.arbitrary).toEqualTypeOf<fc.Arbitrary<Layer[]>>()
-  expectTypeOf(shape.examples()).toEqualTypeOf<Search<Layer[]>>()
+  expectTypeOf(shape.examples()).toEqualTypeOf<IndexedSearch<Layer[]>>()
 
   type Choice = { left: typeof unit } | { right: typeof unit }
   type Chosen = ReturnType<typeof sequences<Choice>>
@@ -41,7 +41,7 @@ test('all searches infer the same steps from the arbitraries', () => {
 test('sequencesOf enumerates and generates raw values', async () => {
   const numbers = sequencesOf({ examples: [1, 2], arbitrary: fc.constant<number>(3) })
   expectTypeOf<StepOf<typeof numbers>>().toEqualTypeOf<number>()
-  expectTypeOf(numbers.ofLength(2)).toEqualTypeOf<Search<number[]>>()
+  expectTypeOf(numbers.ofLength(2)).toEqualTypeOf<IndexedSearch<number[]>>()
   const pairs = [
     [1, 1],
     [1, 2],
@@ -101,8 +101,7 @@ test('overlapping sources preserve each choice and the identity of its value', a
   const singles = [...choices.ofLength(1)]
   expect(singles).toHaveLength(2)
   for (const [step] of singles) expect(step).toBe(value)
-  const [first] = choices.shape(['right']).examples()
-  expect(first![0]).toBe(value)
+  expect(choices.shape(['right']).examples().at(0n)[0]).toBe(value)
   const single = choices.arbitrary({ minLength: 1, maxLength: 1 })
   const [generated] = await fc.sample(single, { numRuns: 1 })
   expect(generated![0]).toBe(value)

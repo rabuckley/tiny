@@ -8,5 +8,5 @@ export {
   type StepOf,
   type Values,
 } from './sequences.ts'
-export type { Search } from './search.ts'
+export type { IndexedSearch, Search } from './search.ts'
 export { challenge } from './challenge.ts'

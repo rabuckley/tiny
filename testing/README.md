@@ -106,6 +106,27 @@ With `b` choices per step, budget for `b‚Åø` cases at length `n` and `1 + b + b¬
 through length `n`, shortest first. Here `b` is three concrete edits or two kinds.
 Multiply the shape count by the number of trials per shape.
 
+### Replay a case or split the work
+
+The searches over examples and shapes are `IndexedSearch<T>` iterators. You can
+jump to a zero-based index or take a range without visiting earlier cases.
+
+```ts
+const triples = edits.ofLength(3)
+const first = triples.slice(0n, 13n)
+const second = triples.slice(13n, triples.count())
+assert.equal(second.count(), 14n)
+assert.deepStrictEqual([...first, ...second], [...triples])
+check(triples.at(13n))
+```
+
+`slice(start, end)` returns a fresh, single-use `Search<T>` with the end excluded.
+Both methods take non-negative `bigint` positions relative to the whole search,
+even after iteration. Reversed and out-of-bounds ranges throw. An empty slice at
+the end is valid. Each length visits kinds in JavaScript own-key order and examples
+in list order, with the rightmost position changing fastest. Changing the vocabulary
+can change indices, so keep the concrete case for a lasting regression.
+
 ## Which mistakes would the law catch?
 
 Use `challenge` to try the law against deliberately broken implementations.

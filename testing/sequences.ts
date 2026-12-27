@@ -1,6 +1,6 @@
 import * as fc from 'fast-check'
 import { entries } from './entries.ts'
-import { counted, product, repeat, type Search } from './search.ts'
+import { type IndexedSearch, mapSearch, product, repeat } from './search.ts'
 
 /** A step with only a kind. */
 export const unit = Symbol('unit')
@@ -29,9 +29,9 @@ type StepFor<K> = K extends object
 
 type Sequences<S> = {
   /** Enumerate all sequences of the examples, starting with the empty sequence. */
-  through: (maxLength: number) => Search<S[]>
+  through: (maxLength: number) => IndexedSearch<S[]>
   /** Enumerate sequences of examples of exactly this length. */
-  ofLength: (length: number) => Search<S[]>
+  ofLength: (length: number) => IndexedSearch<S[]>
   /** Generate shrinkable sequences from the arbitraries. */
   arbitrary: (constraints?: fc.ArrayConstraints) => fc.Arbitrary<S[]>
 }
@@ -43,14 +43,14 @@ export type Shape<S, Name extends string = KindOf<S>> = {
   readonly kinds: readonly Name[]
   readonly arbitrary: fc.Arbitrary<S[]>
   /** Start a fresh search over the examples at each position. */
-  examples: () => Search<S[]>
+  examples: () => IndexedSearch<S[]>
 }
 
 type NamedSequences<S, Name extends string = KindOf<S>> = Sequences<S> & {
   /** Enumerate all orders of kinds, shortest first. */
-  shapesThrough: (maxLength: number) => Search<Shape<S, Name>>
+  shapesThrough: (maxLength: number) => IndexedSearch<Shape<S, Name>>
   /** Enumerate only orders of exactly this length. */
-  shapesOfLength: (length: number) => Search<Shape<S, Name>>
+  shapesOfLength: (length: number) => IndexedSearch<Shape<S, Name>>
   /** Replay an order independently of the search that found it. */
   shape: (kinds: readonly Name[]) => Shape<S, Name>
 }
@@ -161,10 +161,7 @@ function named<S>(
 
   function shapes(minLength: number, maxLength: number) {
     const orders = repeat(choices, minLength, maxLength)
-    function* enumerate() {
-      for (const positions of orders) yield fixed(positions)
-    }
-    return counted(enumerate(), orders.count)
+    return mapSearch(orders, fixed)
   }
 
   return {
