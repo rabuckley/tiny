@@ -66,7 +66,7 @@ const replacements: [RegExp, ...string[]][] = [
   // A direct call skips result validation at just one parser boundary.
   [/\brun\((\w+(?:\(\w+\))?), /gu, '$1('],
   [/run\(next, result\.value\)/gu, '($&, $&)'],
-  [/keys\.some\(hasOwnProperty, Object\.prototype\)/gu, 'false'],
+  [/keys\.some\(\(key\) => hasOwn\(Object\.prototype, key\)\)/gu, 'false'],
   [/Number\.isFinite/gu, 'Number.isInteger', '!Number.isNaN'],
   [/Array\.isArray\(/gu, 'Boolean('],
 ]

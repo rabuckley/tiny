@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { expect, test } from 'vitest'
 import {
   array,
   fail,
@@ -16,6 +16,52 @@ import {
   unknown,
 } from '../src/index.ts'
 import { finite, patterns, sequencesOf } from '../testing/index.ts'
+
+test.each(['array', 'tuple'])('%s reads holes as undefined and keeps every position', (kind) => {
+  const slots = sequencesOf(finite('own', 'hole', 'undefined', 'inherited'))
+  for (const row of slots.through(3)) {
+    const prototype = Object.create(Array.prototype)
+    const input = new Array<number | undefined>(row.length)
+    Object.setPrototypeOf(input, prototype)
+    for (const [i, slot] of row.entries()) {
+      if (slot === 'own') input[i] = i
+      if (slot === 'undefined') input[i] = undefined
+      if (slot === 'inherited') prototype[i] = i
+    }
+
+    const items = (parser: Parser) =>
+      kind === 'array' ? array(parser) : tuple(...row.map(() => parser))
+    const expected = row.map((slot, i) => (slot === 'own' ? i : undefined))
+    const issues = row.flatMap((slot, i) =>
+      slot === 'own' ? [] : [{ message: 'expected number', path: [i] }],
+    )
+    assert.deepStrictEqual(
+      items(number)(input),
+      issues.length > 0 ? { issues } : ok(expected),
+      row.join(', '),
+    )
+    assert.deepStrictEqual(items(unknown)(input), ok(expected), row.join(', '))
+  }
+})
+
+for (const [name, parser] of [
+  ['array', array(unknown)],
+  ['tuple', tuple(unknown, unknown, unknown)],
+] as const) {
+  test(`${name} reads non-enumerable own indices without invoking inherited getters`, () => {
+    const prototype = Object.create(Array.prototype, {
+      1: {
+        get() {
+          throw new Error('read an inherited index')
+        },
+      },
+    })
+    const input = Object.setPrototypeOf(new Array(3), prototype)
+    Object.defineProperty(input, 0, { value: 42 })
+    Object.defineProperty(input, 2, { get: () => 7 })
+    expect(parser(input)).toStrictEqual(ok([42, undefined, 7]))
+  })
+}
 
 test('each occurrence of a shared object gets its own parser, output and issue path', () => {
   const parsers = {

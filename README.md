@@ -351,7 +351,8 @@ These are all the built-in keys. They will not change without a major version.
   reject `process.env`, so pass `{ ...process.env }`.
 - **Results are new objects.** `object`, `record`, `array` and `tuple` copy, and never change their
   input. Objects and records ignore symbol and non-enumerable input keys. Arrays and tuples read
-  by index, including holes as `undefined`.
+  own indices, including non-enumerable ones. A hole passes `undefined` to the item parser even
+  if the prototype has a value or getter at that index.
 - **In a shape, write `['__proto__']: string`.** Without the brackets JavaScript sets the prototype.
 
 ### Writing checks and transforms

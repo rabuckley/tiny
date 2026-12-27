@@ -30,10 +30,7 @@ export const fail = (
 type Output<R> = R extends Success<infer T> ? T : never
 export type Infer<P> = P extends (input: never) => infer R ? Output<R> : never
 
-// oxlint-disable-next-line typescript/unbound-method -- both call and some supply the receiver
-const hasOwnProperty = Object.prototype.hasOwnProperty
-// V8 optimises hasOwnProperty inside `for in` more readily than Object.hasOwn.
-const hasOwn = (input: object, key: string) => hasOwnProperty.call(input, key)
+const hasOwn = Object.hasOwn
 
 // A bare value or a promise from JavaScript would otherwise look like a successful undefined.
 const run = <A, P extends (value: A) => Result>(parser: P, value: A): Result<Infer<P>> => {
@@ -213,7 +210,8 @@ const items = (parserAt: (index: number) => Parser, size?: number) =>
         : fail(`expected array of length ${size}`, [], { values: [size], code: 'expected length' })
     const length = size ?? input.length
     const output: unknown[] = []
-    for (let i = 0; i < length; i++) collect(i, run(parserAt(i), input[i]), output)
+    for (let i = 0; i < length; i++)
+      collect(i, run(parserAt(i), hasOwn(input, i) ? input[i] : undefined), output)
     return ok(output)
   })
 
@@ -290,8 +288,7 @@ const plainObject = (shape: Shape, unknownKeys?: 'strip' | Parser): Parser<objec
 
     // A missing key must read as undefined, even when its name is inherited.
     const output: Record<string, unknown> =
-      // oxlint-disable-next-line unicorn/no-array-callback-reference -- hasOwnProperty takes only the key
-      typeof unknownKeys === 'function' || keys.some(hasOwnProperty, Object.prototype)
+      typeof unknownKeys === 'function' || keys.some((key) => hasOwn(Object.prototype, key))
         ? { __proto__: null }
         : {}
     let parsed = 0
