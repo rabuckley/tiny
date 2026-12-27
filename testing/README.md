@@ -1,12 +1,16 @@
 # Sequences
 
-Define the steps once and check the same property three ways.
+Define the steps once. Search for a failing sequence, then keep its order fixed
+while you try new arguments. A **shape** is just the list of step kinds in order.
 
-| Search               | Which steps run, in what order?                  | Where do their arguments come from? |
-| -------------------- | ------------------------------------------------ | ----------------------------------- |
-| `through(n)`         | Every ordering through length `n`                | Every combination of examples       |
-| `shapesThrough(n)`   | Every ordering of named kinds through length `n` | fast-check, with the order fixed    |
-| `arbitrary(options)` | fast-check chooses the length and steps          | fast-check                          |
+| Search               | Which steps run, in what order?         | Where do their arguments come from? |
+| -------------------- | --------------------------------------- | ----------------------------------- |
+| `through(n)`         | Every ordering through length `n`       | Every combination of examples       |
+| `ofLength(n)`        | Every ordering of length `n`            | Every combination of examples       |
+| `shapesThrough(n)`   | Every shape through length `n`          | Examples or fast-check per shape    |
+| `shapesOfLength(n)`  | Every shape of length `n`               | Examples or fast-check per shape    |
+| `shape(kinds)`       | One specific order of kinds             | Examples or fast-check              |
+| `arbitrary(options)` | fast-check chooses the length and steps | fast-check                          |
 
 ## Check a law
 
@@ -35,7 +39,9 @@ function verify(roundTrip: RoundTrip, steps: Edit[]) {
 }
 
 const check = (steps: Edit[]) => verify(saveAndLoad, steps)
-for (const steps of edits.through(2)) check(steps)
+const cases = edits.through(2)
+assert.equal(cases.count(), 13n)
+for (const steps of cases) check(steps)
 
 for (const { kinds, arbitrary } of edits.shapesThrough(2)) {
   console.log(kinds.join(' → ') || 'empty')
@@ -46,8 +52,14 @@ await fc.assert(fc.property(edits.arbitrary({ maxLength: 24 }), check), { seed: 
 ```
 
 `StepOf<typeof edits>` infers `{ kind: 'clear' } | { kind: 'insert', value: string }`.
-Use `unit` for a step without an argument. For every other step, supply both `examples`
-and an `arbitrary`.
+Use `unit` for a step without an argument. For every other step, supply a nonempty
+`examples` array with every slot filled and an `arbitrary`. Repeated entries count separately.
+Use own string keys for kinds. Numeric names become strings. If you store the vocabulary
+in a separate variable, use `as const` to preserve the type of `unit`.
+
+TypeScript checks examples against the arbitrary's type. An explicit example may still fall
+outside its constraints or lack the context needed for shrinking. You can always run it
+directly through the verifier.
 
 - **`through(2)`** uses the examples. Here it yields the empty sequence, three single edits
   and all nine ordered pairs, including repetitions.
@@ -62,37 +74,27 @@ and an `arbitrary`.
   unchanged. You can pass any fast-check array constraints. Shrinking can remove steps
   and simplify arguments. The result can go straight back into the verifier as a regression.
 
-Both iterators are lazy and start with the shortest cases. Budget for `1 + b + b² + … + bⁿ`
-cases through length `n`. Here `b` is three concrete examples for `through` and two kinds
-for `shapesThrough`. Multiply the shape count by the number of trials per shape.
+## Budget the search
 
-Use own string keys for kinds. Numeric names become strings. If you store the vocabulary
-in a separate variable, use `as const` to preserve the type of `unit`.
-
-Supply at least one example for each argument and fill every array slot. Repeated entries
-count separately. TypeScript checks examples against the arbitrary's type. An explicit example
-may still fall outside its constraints or lack the context needed for shrinking. You can always
-run it directly through the verifier.
-
-## Use existing values as steps
-
-If the system already accepts a sequence of values, `sequencesOf` gives you `through` and
-`arbitrary` directly. For a two-entry cache, three keys are enough to force eviction.
+Already checked the shorter histories? Run just the next length.
 
 ```ts
-const keys = finite('a', 'b', 'c')
-const requests = sequencesOf(keys)
-assert.deepStrictEqual([...requests.through(1)], [[], ['a'], ['b'], ['c']])
-
-const operations = sequences({ put: keys, get: keys, clear: unit })
-type Operation = StepOf<typeof operations>
+assert.equal(edits.ofLength(3).count(), 27n)
+assert.equal(edits.shapesOfLength(3).count(), 8n)
+for (const steps of edits.ofLength(3)) check(steps)
 ```
 
-`finite` takes one or more values and pairs them with `fc.constantFrom` over the same values.
-Use a small pool to encourage repeated keys. To include unfamiliar keys too, supply
-`{ examples: keys.examples, arbitrary: fc.oneof(keys.arbitrary, fc.string()) }` instead.
+Each `Search<T>` is a lazy, single-use iterator. `count()` gives the total as a `bigint`
+without advancing the iterator, even if you've already consumed some cases.
+Lengths must be non-negative safe integers. Length zero gives one empty sequence or shape.
+
+With `b` choices per step, budget for `bⁿ` cases at length `n` and `1 + b + b² + … + bⁿ`
+through length `n`, shortest first. Here `b` is three concrete edits or two kinds.
+Multiply the shape count by the number of trials per shape.
 
 ## Which mistakes would the law catch?
+
+Use `challenge` to try the law against deliberately broken implementations.
 
 ```ts
 const report = await challenge(verify, {
@@ -103,15 +105,13 @@ const report = await challenge(verify, {
   },
   cases: edits.through(2),
 })
-assert.deepStrictEqual(report.caught[0]?.example, [
-  { kind: 'clear' },
-  { kind: 'insert', value: '' },
-])
+const regression: Edit[] = [{ kind: 'clear' }, { kind: 'insert', value: '' }]
+assert.deepStrictEqual(report.caught[0]?.example, regression)
 assert.deepStrictEqual(report.survivors, ['truncated'])
 ```
 
 Reversing two different edits changes the result. Truncation survives because no case has
-more than two edits. Try `through(3)` to catch it.
+more than two edits. Try `ofLength(3)` to catch it.
 
 `challenge` consumes a finite iterable once. For each case it checks the baseline first,
 then each remaining variant. They share the same case, and example values can be reused
@@ -126,6 +126,50 @@ A verifier can assert, return a boolean or do either asynchronously. A throw, re
 `false` counts as a failure. Filter out inapplicable cases before calling `challenge`,
 since `fc.pre(false)` throws. If the baseline fails, `challenge` rejects with an error
 whose `example` and `cause` identify the case and the original failure.
+
+## Keep a regression and vary its arguments
+
+Keep the failing edits as a test of the fixed implementation. To check whether other
+strings trigger the same bug, extract the shape or write `edits.shape(['clear', 'insert'])`.
+
+```ts
+check(regression)
+const shape = edits.shape(regression.map((step) => step.kind))
+assert.equal(shape.examples().count(), 2n)
+for (const steps of shape.examples()) check(steps)
+await fc.assert(fc.property(shape.arbitrary, check), { seed: 1 })
+```
+
+Every shape has the same interface, whether you picked it or found it with
+`shapesThrough` or `shapesOfLength`. Each call to `examples()` combines the choices
+at each position independently. Two inserts give four pairs, including repeats.
+`shape.arbitrary` keeps the order in `shape.kinds` throughout generation and shrinking.
+
+## Use existing values as steps
+
+If the system already accepts a sequence of values, `sequencesOf` gives you `through`,
+`ofLength` and `arbitrary` directly. For a two-entry cache, three keys are enough to force eviction.
+
+```ts
+const keys = finite('a', 'b', 'c')
+const requests = sequencesOf(keys)
+assert.deepStrictEqual([...requests.through(1)], [[], ['a'], ['b'], ['c']])
+
+const operations = sequences({ put: keys, get: keys, clear: unit })
+type Operation = StepOf<typeof operations>
+```
+
+`finite` takes one or more values and pairs them with `fc.constantFrom` over the same values.
+Use a small pool to encourage repeated keys. To include unfamiliar keys too, supply
+`{ examples: keys.examples, arbitrary: fc.oneof(keys.arbitrary, fc.string()) }` instead.
+
+The [cache example](examples.test.ts) finds `[0, 1, 0, 2, 0]`, the first sequence that
+distinguishes LRU from FIFO. Reading `0` again makes it the most recently used key.
+When `2` arrives, LRU evicts `1` and FIFO evicts `0`. The last read exposes the difference.
+
+To preserve **which keys repeat**, generate three distinct strings with `fc.uniqueArray`
+and use each number as an index into that array. Even as the strings shrink, the same
+requests hit the cache and the same keys get evicted.
 
 ## Development
 

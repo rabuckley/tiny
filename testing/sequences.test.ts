@@ -1,6 +1,15 @@
 import * as fc from 'fast-check'
 import { expect, expectTypeOf, test } from 'vitest'
-import { finite, sequences, sequencesOf, type StepOf, unit } from './index.ts'
+import {
+  finite,
+  type Search,
+  sequences,
+  sequencesOf,
+  type Shape,
+  type StepOf,
+  unit,
+  type Values,
+} from './index.ts'
 
 const layers = sequences({
   array: unit,
@@ -10,12 +19,16 @@ const layers = sequences({
 test('all searches infer the same steps from the arbitraries', () => {
   type Layer = { kind: 'array' } | { kind: 'field'; value: string }
   expectTypeOf<StepOf<typeof layers>>().toEqualTypeOf<Layer>()
-  expectTypeOf([...layers.through(0)]).toEqualTypeOf<Layer[][]>()
+  expectTypeOf(layers.through(0)).toEqualTypeOf<Search<Layer[]>>()
+  expectTypeOf(layers.ofLength(0)).toEqualTypeOf<Search<Layer[]>>()
   expectTypeOf(layers.arbitrary()).toEqualTypeOf<fc.Arbitrary<Layer[]>>()
-  for (const shape of layers.shapesThrough(0)) {
-    expectTypeOf(shape.kinds).toEqualTypeOf<readonly Layer['kind'][]>()
-    expectTypeOf(shape.arbitrary).toEqualTypeOf<fc.Arbitrary<Layer[]>>()
-  }
+  expectTypeOf(layers.shapesThrough(0)).toEqualTypeOf<Search<Shape<Layer>>>()
+  expectTypeOf(layers.shapesOfLength(0)).toEqualTypeOf<Search<Shape<Layer>>>()
+  const shape = layers.shape(['field'] as const)
+  expectTypeOf(shape).toEqualTypeOf<Shape<Layer>>()
+  expectTypeOf(shape.kinds).toEqualTypeOf<readonly Layer['kind'][]>()
+  expectTypeOf(shape.arbitrary).toEqualTypeOf<fc.Arbitrary<Layer[]>>()
+  expectTypeOf(shape.examples()).toEqualTypeOf<Search<Layer[]>>()
 
   type Choice = { left: typeof unit } | { right: typeof unit }
   type Chosen = ReturnType<typeof sequences<Choice>>
@@ -27,7 +40,15 @@ test('all searches infer the same steps from the arbitraries', () => {
 test('sequencesOf enumerates and generates raw values', async () => {
   const numbers = sequencesOf({ examples: [1, 2], arbitrary: fc.constant<number>(3) })
   expectTypeOf<StepOf<typeof numbers>>().toEqualTypeOf<number>()
-  expect([...numbers.through(2)]).toEqual([[], [1], [2], [1, 1], [1, 2], [2, 1], [2, 2]])
+  expectTypeOf(numbers.ofLength(2)).toEqualTypeOf<Search<number[]>>()
+  const pairs = [
+    [1, 1],
+    [1, 2],
+    [2, 1],
+    [2, 2],
+  ]
+  expect([...numbers.through(2)]).toEqual([[], [1], [2], ...pairs])
+  expect([...numbers.ofLength(2)]).toEqual(pairs)
   const pair = numbers.arbitrary({ minLength: 2, maxLength: 2 })
   expect(await fc.sample(pair, { numRuns: 1 })).toStrictEqual([[3, 3]])
   // @ts-expect-error examples cannot widen the arbitrary's type
@@ -36,11 +57,17 @@ test('sequencesOf enumerates and generates raw values', async () => {
 
 test('finite preserves literal types and repeated choices', async () => {
   const choices = finite('x', 1, 'x')
+  expectTypeOf(choices).toEqualTypeOf<Values<'x' | 1>>()
   const raw = sequencesOf(choices)
   const named = sequences({ choose: choices })
   expectTypeOf<StepOf<typeof raw>>().toEqualTypeOf<'x' | 1>()
   expectTypeOf<StepOf<typeof named>>().toEqualTypeOf<{ kind: 'choose'; value: 'x' | 1 }>()
-  expect([...raw.through(1)]).toEqual([[], ['x'], [1], ['x']])
+  const search = raw.through(1)
+  expect(search.count()).toBe(4n)
+  expect(search.next().value).toEqual([])
+  expect(search.count()).toBe(4n)
+  expect([...search]).toEqual([['x'], [1], ['x']])
+  expect(search.count()).toBe(4n)
   const params = { seed: 1, numRuns: 20 }
   expect(await fc.sample(choices.arbitrary, params)).toEqual(
     await fc.sample(fc.constantFrom('x', 1, 'x'), params),
@@ -57,17 +84,16 @@ test('numeric kinds become strings in all searches', async () => {
   expect(await fc.sample(pair, { numRuns: 1, seed: 1 })).toStrictEqual([[step, step]])
 })
 
-test('shapesThrough visits each kind sequence once regardless of example count', async () => {
+test('shape searches visit each kind sequence once regardless of example count', async () => {
   const shapes = [...layers.shapesThrough(2)]
-  expect(shapes.map((shape) => shape.kinds)).toEqual([
-    [],
-    ['array'],
-    ['field'],
+  const pairs = [
     ['array', 'array'],
     ['array', 'field'],
     ['field', 'array'],
     ['field', 'field'],
-  ])
+  ]
+  expect(shapes.map((shape) => shape.kinds)).toEqual([[], ['array'], ['field'], ...pairs])
+  expect([...layers.shapesOfLength(2)].map((shape) => shape.kinds)).toEqual(pairs)
   await Promise.all(
     shapes.map(async ({ kinds, arbitrary }) => {
       const expected = kinds.map((kind) =>
@@ -78,22 +104,61 @@ test('shapesThrough visits each kind sequence once regardless of example count',
   )
 })
 
+test('length zero gives one empty sequence and one shape with that example', () => {
+  expect([...layers.ofLength(0)]).toEqual([[]])
+  const shapes = [...layers.shapesOfLength(0)]
+  expect(shapes.map((shape) => shape.kinds)).toEqual([[]])
+  for (const shape of [shapes[0]!, layers.shape([])]) {
+    expect(shape.examples().count()).toBe(1n)
+    expect([...shape.examples()]).toEqual([[]])
+  }
+})
+
+test('a shape snapshots its kinds and combines examples independently at each position', async () => {
+  const kinds: StepOf<typeof layers>['kind'][] = ['field', 'array', 'field']
+  const shape = layers.shape(kinds)
+  kinds.length = 0
+  const a = { kind: 'array' }
+  const x = { kind: 'field', value: 'x' }
+  const y = { kind: 'field', value: '__proto__' }
+  const generated = { kind: 'field', value: 'generated' }
+  expect(shape.kinds).toEqual(['field', 'array', 'field'])
+  expect(shape.examples().count()).toBe(4n)
+  expect([...shape.examples()]).toStrictEqual([
+    [x, a, x],
+    [x, a, y],
+    [y, a, x],
+    [y, a, y],
+  ])
+  expect(await fc.sample(shape.arbitrary, { numRuns: 1 })).toStrictEqual([
+    [generated, a, generated],
+  ])
+})
+
+test('shape accepts only declared kinds at every position', () => {
+  // @ts-expect-error unknown kinds cannot be replayed
+  expect(() => layers.shape(['field', 'missing'])).toThrow(/missing/u)
+  // @ts-expect-error inherited names are not declared kinds
+  expect(() => layers.shape(['constructor'])).toThrow(/constructor/u)
+  expect(() => layers.shape(new Array<'field'>(1))).toThrow(TypeError)
+  const special = sequences({ ['__proto__']: unit, constructor: unit })
+  expect([...special.shape(['__proto__', 'constructor']).examples()]).toStrictEqual([
+    [{ kind: '__proto__' }, { kind: 'constructor' }],
+  ])
+})
+
 test('generation uses the same plain step objects as enumeration', async () => {
   const pairs = layers.arbitrary({ minLength: 2, maxLength: 2 })
   const steps = (await fc.sample(pairs, { numRuns: 10, seed: 1 })).flat()
   for (const step of steps) expect(Object.getPrototypeOf(step)).toBe(Object.prototype)
 })
 
-test('through visits every ordered combination including repeats, shortest first', () => {
+test('example searches visit every ordered combination including repeats, shortest first', () => {
   const a = { kind: 'array' }
   const b = { kind: 'field', value: 'x' }
   const c = { kind: 'field', value: '__proto__' }
   expect([...layers.through(0)]).toEqual([[]])
-  expect([...layers.through(2)]).toStrictEqual([
-    [],
-    [a],
-    [b],
-    [c],
+  const pairs = [
     [a, a],
     [a, b],
     [a, c],
@@ -103,7 +168,35 @@ test('through visits every ordered combination including repeats, shortest first
     [c, a],
     [c, b],
     [c, c],
-  ])
+  ]
+  expect([...layers.through(2)]).toStrictEqual([[], [a], [b], [c], ...pairs])
+  expect([...layers.ofLength(2)]).toStrictEqual(pairs)
+})
+
+test('counts stay exact beyond safe integers without enumerating the search', () => {
+  expect(layers.ofLength(40).count()).toBe(3n ** 40n)
+  expect(layers.through(40).count()).toBe((3n ** 41n - 1n) / 2n)
+  expect(layers.shapesOfLength(60).count()).toBe(2n ** 60n)
+  expect(layers.shapesThrough(60).count()).toBe(2n ** 61n - 1n)
+  const moves = sequences({ move: finite(-1, 0, 1) })
+  const search = moves.shape(new Array<'move'>(40).fill('move')).examples()
+  expect(search.count()).toBe(3n ** 40n)
+  expect(search.next().value).toHaveLength(40)
+})
+
+test('a single long order can be counted and generated', async () => {
+  const moves = sequences({ left: unit })
+  const [shape] = moves.shapesOfLength(150_000)
+  expect(shape!.kinds).toHaveLength(150_000)
+  expect(shape!.examples().count()).toBe(1n)
+  const [steps] = await fc.sample(shape!.arbitrary, { numRuns: 1, seed: 1 })
+  expect(steps).toHaveLength(150_000)
+})
+
+test('one choice gives one case per length even at the largest safe bound', () => {
+  const single = sequencesOf(finite(1))
+  expect(single.ofLength(Number.MAX_SAFE_INTEGER).count()).toBe(1n)
+  expect(single.through(Number.MAX_SAFE_INTEGER).count()).toBe(2n ** 53n)
 })
 
 test('a large bound can be explored one sequence at a time', () => {
@@ -114,9 +207,15 @@ test('a large bound can be explored one sequence at a time', () => {
 
 test('each named step is fresh while example values retain their identity', () => {
   const value = { id: 1 }
-  const values = finite(value)
-  const steps = [...sequences({ put: values }).through(2)].flat()
-  expect(new Set(steps).size).toBe(3)
+  const values = finite(value, value)
+  const named = sequences({ put: values })
+  const shape = named.shape(['put', 'put'])
+  const first = [...shape.examples()]
+  const second = [...shape.examples()]
+  expect(first).toHaveLength(4)
+  expect(second).toStrictEqual(first)
+  const steps = [...named.through(2), ...first, ...second].flat()
+  expect(new Set(steps).size).toBe(steps.length)
   for (const step of steps) expect(step.value).toBe(value)
   expect([...sequencesOf(values).through(1)].flat()[0]).toBe(value)
 })
@@ -129,9 +228,11 @@ test('a missing example is different from an explicit undefined', () => {
 })
 
 test('invalid bounds and omitted cases cannot silently skip coverage', () => {
-  for (const length of [-1, 0.5, Infinity]) {
+  for (const length of [-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     expect(() => layers.through(length).next()).toThrow(RangeError)
+    expect(() => layers.ofLength(length).count()).toThrow(RangeError)
     expect(() => layers.shapesThrough(length).next()).toThrow(RangeError)
+    expect(() => layers.shapesOfLength(length).count()).toThrow(RangeError)
   }
   const empty: string[] = []
   expect(() => finite(...empty)).toThrow(RangeError)
@@ -166,9 +267,7 @@ test('fast-check shrinks both the sequence and the value of an explicit example'
 })
 
 test('a fixed shape shrinks the value of an explicit example while keeping every step', async () => {
-  const pair = [...writes.shapesThrough(2)].find(
-    ({ kinds }) => kinds[0] === 'skip' && kinds[1] === 'write',
-  )!
+  const pair = writes.shape(['skip', 'write'])
   expect(await shrinkWrite(pair.arbitrary)).toEqual([
     [{ kind: 'skip' }, { kind: 'write', value: 0 }],
   ])

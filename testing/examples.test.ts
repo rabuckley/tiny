@@ -36,28 +36,39 @@ test('decoding UTF-8 one byte at a time agrees with decoding the whole input', a
 })
 
 test('a capacity-two LRU cache hits on either of the two most recent distinct keys', async () => {
-  const requests = sequencesOf(finite('a', 'b', 'c'))
-  function verify(policy: 'lru' | 'fifo', keys: string[]) {
-    const cache = new Set<string>()
+  const requests = sequencesOf(finite(0, 1, 2))
+  function verify(policy: 'lru' | 'fifo', keys: unknown[]) {
+    const cache = new Set<unknown>()
     return keys.every((key, index) => {
       const hit = cache.has(key)
       if (policy === 'lru') cache.delete(key)
       cache.add(key)
-      if (cache.size > 2) cache.delete(cache.values().next().value!)
+      if (cache.size > 2) cache.delete(cache.values().next().value)
 
       const recent = [...new Set(keys.slice(0, index).toReversed())].slice(0, 2)
       return hit === recent.includes(key)
     })
   }
-  const search = (length: number) =>
+  const search = (cases: Iterable<number[]>) =>
     challenge(verify, {
       baseline: 'lru',
       variants: { fifo: 'fifo' },
-      cases: requests.through(length),
+      cases,
     })
 
-  expect((await search(4)).survivors).toEqual(['fifo'])
-  expect((await search(5)).caught[0]?.example).toEqual(['a', 'b', 'a', 'c', 'a'])
+  expect((await search(requests.through(4))).survivors).toEqual(['fifo'])
+  const pattern = (await search(requests.ofLength(5))).caught[0]!.example
+  expect(pattern).toEqual([0, 1, 0, 2, 0])
+
+  // Rename each key once so shrinking preserves both hits and evictions.
+  const names = fc.uniqueArray(fc.string(), { minLength: 3, maxLength: 3 })
+  await fc.assert(
+    fc.property(names, (table) => {
+      const keys = pattern.map((slot) => table[slot]!)
+      return verify('lru', keys) && !verify('fifo', keys)
+    }),
+    { seed: 1 },
+  )
 })
 
 test('undo and redo follow the current history branch after a new edit', async () => {
@@ -106,6 +117,15 @@ test('undo and redo follow the current history branch after a new edit', async (
     { kind: 'write', value: 'b' },
     { kind: 'redo' },
   ])
+
+  const branch = edits.shape(report.caught[0]!.example.map((step) => step.kind))
+  expect(branch.examples().count()).toBe(4n)
+  const histories = await fc.sample(branch.arbitrary, { seed: 1, numRuns: 10 })
+  expect(histories.some((steps) => !verify(false, steps))).toBe(true)
+  await fc.assert(
+    fc.property(branch.arbitrary, (steps) => verify(true, steps)),
+    { seed: 1 },
+  )
 
   for (const { arbitrary } of edits.shapesThrough(4)) {
     // oxlint-disable-next-line no-await-in-loop -- Finish shrinking a failure before moving on.

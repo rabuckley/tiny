@@ -1,10 +1,12 @@
 import * as fc from 'fast-check'
+import { counted, product, repeat, type Search } from './search.ts'
 
 /** A step with only a kind. */
 export const unit = Symbol('unit')
 
-type Values<T> = { examples: readonly NoInfer<T>[]; arbitrary: fc.Arbitrary<T> }
+export type Values<T> = { examples: readonly NoInfer<T>[]; arbitrary: fc.Arbitrary<T> }
 type Kinds = { [kind: string]: typeof unit | Values<unknown>; [kind: symbol]: never }
+type Step = { kind: string; value?: unknown }
 
 // Infer each payload from its arbitrary before checking the examples against it.
 type CheckedKinds<K> = {
@@ -22,40 +24,30 @@ type StepFor<K> = K extends Kinds
 
 type Sequences<S> = {
   /** Enumerate all sequences of the examples, starting with the empty sequence. */
-  through: (maxLength: number) => Generator<S[], void>
+  through: (maxLength: number) => Search<S[]>
+  /** Enumerate sequences of examples of exactly this length. */
+  ofLength: (length: number) => Search<S[]>
   /** Generate shrinkable sequences from the arbitraries. */
   arbitrary: (constraints?: fc.ArrayConstraints) => fc.Arbitrary<S[]>
 }
+
+/** A fixed order of kinds, preserved when fast-check shrinks the arguments. */
+export type Shape<S extends { kind: string }> = {
+  readonly kinds: readonly S['kind'][]
+  readonly arbitrary: fc.Arbitrary<S[]>
+  /** Start a fresh search over the examples at each position. */
+  examples: () => Search<S[]>
+}
+
 type NamedSequences<S extends { kind: string }> = Sequences<S> & {
-  /** Enumerate kind sequences, keeping each shape fixed while fast-check shrinks the values. */
-  shapesThrough: (
-    maxLength: number,
-  ) => Generator<{ kinds: readonly S['kind'][]; arbitrary: fc.Arbitrary<S[]> }, void>
+  /** Enumerate all orders of kinds, shortest first. */
+  shapesThrough: (maxLength: number) => Search<Shape<S>>
+  /** Enumerate only orders of exactly this length. */
+  shapesOfLength: (length: number) => Search<Shape<S>>
+  /** Replay an order independently of the search that found it. */
+  shape: (kinds: readonly S['kind'][]) => Shape<S>
 }
 export type StepOf<T> = T extends Sequences<infer S> ? S : never
-
-function* through<S>(
-  examples: readonly S[],
-  maxLength: number,
-  copy = (value: S) => value,
-): Generator<S[], void> {
-  if (!Number.isSafeInteger(maxLength) || maxLength < 0)
-    throw new RangeError('expected a non-negative integer length')
-
-  const indices: number[] = []
-  while (indices.length <= maxLength) {
-    yield indices.map((index) => copy(examples[index]!))
-
-    // Count from the right. When every position rolls over, start the next length.
-    let i = indices.length - 1
-    while (i >= 0 && indices[i] === examples.length - 1) {
-      indices[i] = 0
-      i--
-    }
-    if (i < 0) indices.push(0)
-    else indices[i] = indices[i]! + 1
-  }
-}
 
 function search<S>(
   examples: readonly S[],
@@ -63,7 +55,8 @@ function search<S>(
   copy?: (value: S) => S,
 ): Sequences<S> {
   return {
-    through: (maxLength) => through(examples, maxLength, copy),
+    through: (maxLength) => repeat(examples, 0, maxLength, copy),
+    ofLength: (length) => repeat(examples, length, length, copy),
     arbitrary: (constraints) => fc.array(step, constraints),
   }
 }
@@ -87,13 +80,25 @@ export function sequencesOf<T>({ examples, arbitrary }: Values<T>): Sequences<T>
   return search([...checkedExamples(examples)], arbitrary)
 }
 
+function fixedOrder(steps: fc.Arbitrary<Step>[]): fc.Arbitrary<Step[]> {
+  // Stay below the engine's argument limit. The inverse lets fast-check shrink explicit examples.
+  if (steps.length <= 8192) return fc.tuple(...steps)
+  const middle = Math.floor(steps.length / 2)
+  return fc.tuple(fixedOrder(steps.slice(0, middle)), fixedOrder(steps.slice(middle))).map(
+    ([left, right]) => left.concat(right),
+    (values) => {
+      if (!Array.isArray(values)) throw new TypeError('expected an array of steps')
+      return [values.slice(0, middle), values.slice(middle)]
+    },
+  )
+}
+
 export function sequences<const K extends Kinds>(
   kinds: K & CheckedKinds<K>,
 ): NamedSequences<StepFor<K>>
-export function sequences(kinds: Kinds) {
-  type Step = { kind: string; value?: unknown }
-  const examples: Step[] = []
-  const choices: { kind: string; arbitrary: fc.Arbitrary<Step> }[] = []
+export function sequences(kinds: Kinds): NamedSequences<Step> {
+  type Choice = Values<Step> & { kind: string }
+  const byKind = new Map<string, Choice>()
   // Records can also shrink explicit examples, which have no generation context.
   const plain = { noNullPrototype: true }
   for (const kind of Reflect.ownKeys(kinds)) {
@@ -101,25 +106,64 @@ export function sequences(kinds: Kinds) {
     const values = kinds[kind]!
     const name = fc.constant(kind)
     if (values === unit) {
-      examples.push({ kind })
-      choices.push({ kind, arbitrary: fc.record({ kind: name }, plain) })
+      byKind.set(kind, { kind, examples: [{ kind }], arbitrary: fc.record({ kind: name }, plain) })
     } else {
+      const examples: Step[] = []
       for (const value of checkedExamples(values.examples, `examples for ${kind}`))
         examples.push({ kind, value })
-      choices.push({ kind, arbitrary: fc.record({ kind: name, value: values.arbitrary }, plain) })
+      byKind.set(kind, {
+        kind,
+        examples,
+        arbitrary: fc.record({ kind: name, value: values.arbitrary }, plain),
+      })
     }
   }
-  if (choices.length === 0) throw new RangeError('expected at least one kind')
+  if (byKind.size === 0) throw new RangeError('expected at least one kind')
+  const choices = [...byKind.values()]
+  const examples = choices.flatMap((choice) => choice.examples)
   const step = fc.oneof(...choices.map((choice) => choice.arbitrary))
+  const copy = (example: Step) => ({ ...example })
+
+  function fixed(positions: Choice[]): Shape<Step> {
+    let arbitrary: fc.Arbitrary<Step[]> | undefined
+    return {
+      kinds: Object.freeze(positions.map((choice) => choice.kind)),
+      get arbitrary() {
+        arbitrary ??= fixedOrder(positions.map((choice) => choice.arbitrary))
+        return arbitrary
+      },
+      examples: () =>
+        product(
+          positions.map((choice) => choice.examples),
+          copy,
+        ),
+    }
+  }
+
+  function shapes(minLength: number, maxLength: number): Search<Shape<Step>> {
+    const orders = repeat(choices, minLength, maxLength)
+    function* enumerate() {
+      for (const positions of orders) yield fixed(positions)
+    }
+    return counted(enumerate(), orders.count)
+  }
+
   return {
-    ...search(examples, step, (example) => ({ ...example })),
-    *shapesThrough(maxLength: number) {
-      for (const shape of through(choices, maxLength)) {
-        yield {
-          kinds: shape.map((choice) => choice.kind),
-          arbitrary: fc.tuple(...shape.map((choice) => choice.arbitrary)),
-        }
+    ...search(examples, step, copy),
+    shapesThrough: (maxLength) => shapes(0, maxLength),
+    shapesOfLength: (length) => shapes(length, length),
+    shape(names) {
+      if (!Array.isArray(names)) throw new TypeError('expected an array of kinds')
+      const positions: Choice[] = []
+      for (let i = 0; i < names.length; i++) {
+        if (!Object.hasOwn(names, i)) throw new TypeError(`missing kind at index ${i}`)
+        const kind: unknown = names[i]
+        if (typeof kind !== 'string') throw new TypeError(`expected string kind at index ${i}`)
+        const choice = byKind.get(kind)
+        if (!choice) throw new RangeError(`unknown kind ${kind} at index ${i}`)
+        positions.push(choice)
       }
+      return fixed(positions)
     },
   }
 }
