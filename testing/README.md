@@ -1,7 +1,13 @@
 # Sequences
 
-Define the steps once. Search for a failing sequence, then keep its order fixed
-while you try new arguments. A **shape** is just the list of step kinds in order.
+Test a law against every short history, then let fast-check explore longer ones.
+When you find a failure, keep the parts that matter fixed as you vary the rest.
+
+- A **shape** fixes the order of the kinds. A UTF-8 decoder might fail on a lead
+  byte followed by a continuation byte.
+
+Use `sequences` for tagged operations, `sequencesBy` for named groups of existing
+values, or `sequencesOf` for a single pool of values. The first two support shapes.
 
 | Search               | Which steps run, in what order?         | Where do their arguments come from? |
 | -------------------- | --------------------------------------- | ----------------------------------- |
@@ -23,7 +29,15 @@ in the same TypeScript file under `testing/` so the package can resolve its own 
 ```ts
 import assert from 'node:assert/strict'
 import * as fc from 'fast-check'
-import { challenge, finite, sequences, sequencesOf, type StepOf, unit } from '@rabuckley/sequences'
+import {
+  challenge,
+  finite,
+  sequences,
+  sequencesBy,
+  sequencesOf,
+  type StepOf,
+  unit,
+} from '@rabuckley/sequences'
 
 const edits = sequences({
   clear: unit,
@@ -162,6 +176,28 @@ type Operation = StepOf<typeof operations>
 `finite` takes one or more values and pairs them with `fc.constantFrom` over the same values.
 Use a small pool to encourage repeated keys. To include unfamiliar keys too, supply
 `{ examples: keys.examples, arbitrary: fc.oneof(keys.arbitrary, fc.string()) }` instead.
+
+### Keep the source of each value fixed
+
+With `sequencesBy` a shape names the source at each position. The decoder still
+receives ordinary numbers. Each pair here must decode to one character.
+
+```ts
+const bytes = sequencesBy({
+  lead: { examples: [0xc2, 0xdf], arbitrary: fc.integer({ min: 0xc2, max: 0xdf }) },
+  continuation: { examples: [0x80, 0xbf], arbitrary: fc.integer({ min: 0x80, max: 0xbf }) },
+})
+const pair = bytes.shape(['lead', 'continuation'])
+const decodePair = (input: number[]) =>
+  assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(input)).length, 1)
+for (const input of pair.examples()) decodePair(input)
+await fc.assert(fc.property(pair.arbitrary, decodePair), { seed: 1 })
+```
+
+Sources can overlap. Save `pair.kinds` alongside a failure if you want to replay
+the shape, since the values alone may belong to several sources.
+
+## Preserve repeated values
 
 The [cache example](examples.test.ts) finds `[0, 1, 0, 2, 0]`, the first sequence that
 distinguishes LRU from FIFO. Reading `0` again makes it the most recently used key.

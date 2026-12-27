@@ -4,6 +4,7 @@ import {
   finite,
   type Search,
   sequences,
+  sequencesBy,
   sequencesOf,
   type Shape,
   type StepOf,
@@ -53,6 +54,75 @@ test('sequencesOf enumerates and generates raw values', async () => {
   expect(await fc.sample(pair, { numRuns: 1 })).toStrictEqual([[3, 3]])
   // @ts-expect-error examples cannot widen the arbitrary's type
   sequencesOf({ examples: ['y'], arbitrary: fc.constant('x') })
+})
+
+test('sequencesBy keeps source names in shapes and returns raw values', async () => {
+  const mixed = sequencesBy({
+    text: { examples: ['x'], arbitrary: fc.constant<'x' | 'y'>('y') },
+    1: finite(7),
+  })
+  type Value = 'x' | 'y' | 7
+  expectTypeOf<StepOf<typeof mixed>>().toEqualTypeOf<Value>()
+  expect([...mixed.through(1)]).toStrictEqual([[], [7], ['x']])
+  const pair = mixed.shape(['text', '1'])
+  expectTypeOf(pair).toEqualTypeOf<Shape<Value, 'text' | '1'>>()
+  expect([...pair.examples()]).toStrictEqual([['x', 7]])
+  expect(await fc.sample(pair.arbitrary, { numRuns: 1 })).toStrictEqual([['y', 7]])
+  // @ts-expect-error examples must match their own source's arbitrary
+  sequencesBy({ text: { examples: [7], arbitrary: fc.string() }, number: finite(7) })
+})
+
+test('inline examples can contain mutable arrays', () => {
+  const arbitrary = fc.array(fc.integer())
+  const chunks = sequencesBy({ data: { examples: [[1]], arbitrary } })
+  const packets = sequences({ write: { examples: [[1]], arbitrary }, close: unit })
+  expectTypeOf<StepOf<typeof chunks>>().toEqualTypeOf<number[]>()
+  expectTypeOf<StepOf<typeof packets>>().toEqualTypeOf<
+    { kind: 'write'; value: number[] } | { kind: 'close' }
+  >()
+  expect([...chunks.ofLength(1)]).toEqual([[[1]]])
+})
+
+test('a vocabulary declared with an interface retains its names and values', () => {
+  interface Sources {
+    text: Values<string>
+  }
+  const sources: Sources = { text: finite('x') }
+  const raw = sequencesBy(sources)
+  const tagged = sequences(sources)
+  expectTypeOf(raw.shape(['text'])).toEqualTypeOf<Shape<string, 'text'>>()
+  expectTypeOf<StepOf<typeof tagged>>().toEqualTypeOf<{ kind: 'text'; value: string }>()
+})
+
+test('overlapping sources preserve each choice and the identity of its value', async () => {
+  const value = { kind: 'payload' }
+  const choices = sequencesBy({ left: finite(value), right: finite(value) })
+  expect([...choices.shapesOfLength(1)].map((shape) => shape.kinds)).toEqual([['left'], ['right']])
+  const singles = [...choices.ofLength(1)]
+  expect(singles).toHaveLength(2)
+  for (const [step] of singles) expect(step).toBe(value)
+  const [first] = choices.shape(['right']).examples()
+  expect(first![0]).toBe(value)
+  const single = choices.arbitrary({ minLength: 1, maxLength: 1 })
+  const [generated] = await fc.sample(single, { numRuns: 1 })
+  expect(generated![0]).toBe(value)
+  // @ts-expect-error shapes use source names even when the values have a kind
+  expect(() => choices.shape(['payload'])).toThrow(/payload/u)
+})
+
+test('sequencesBy rejects missing values and invalid source names', () => {
+  expect(() => sequencesBy({})).toThrow(RangeError)
+  expect(() => sequencesBy({ empty: { examples: [], arbitrary: fc.string() } })).toThrow(/empty/u)
+  const invalid = { examples: new Set(['x']), arbitrary: fc.string() }
+  // @ts-expect-error a non-array must not silently remove one source from the search
+  expect(() => sequencesBy({ good: finite(1), bad: invalid })).toThrow(/bad/u)
+  // @ts-expect-error a source must provide values
+  expect(() => sequencesBy({ skip: unit })).toThrow(TypeError)
+  // @ts-expect-error symbol names cannot be replayed as strings
+  expect(() => sequencesBy({ [Symbol('source')]: finite(1) })).toThrow(TypeError)
+  const numbers = sequencesBy({ 1: finite(7) })
+  // @ts-expect-error numeric keys are replayed as strings
+  expect(() => numbers.shape([1])).toThrow(TypeError)
 })
 
 test('finite preserves literal types and repeated choices', async () => {
@@ -243,18 +313,15 @@ test('invalid bounds and omitted cases cannot silently skip coverage', () => {
   expect(() => sequences({ [Symbol('step')]: unit })).toThrow(TypeError)
 })
 
-const writes = sequences({ skip: unit, write: { examples: [42], arbitrary: fc.integer() } })
-
-async function shrinkWrite(arbitrary: fc.Arbitrary<StepOf<typeof writes>[]>) {
-  const noWrites = fc.property(arbitrary, (steps) => steps.every((step) => step.kind === 'skip'))
-  let counterexample: unknown
-  await fc.assert(noWrites, {
-    examples: [[[{ kind: 'skip' }, { kind: 'write', value: 42 }]]],
+async function shrinkExample<T>(property: fc.Property<[T]>, example: T) {
+  let counterexample: T | undefined
+  await fc.assert(property, {
+    examples: [[example]],
     noDefaultPlugins: true,
     plugins: [
       () => ({
         onAllRunsComplete(result) {
-          counterexample = result.counterexample
+          counterexample = result.counterexample?.[0]
         },
       }),
     ],
@@ -262,13 +329,28 @@ async function shrinkWrite(arbitrary: fc.Arbitrary<StepOf<typeof writes>[]>) {
   return counterexample
 }
 
+const writes = sequences({ skip: unit, write: { examples: [42], arbitrary: fc.integer() } })
+
+function shrinkWrite(arbitrary: fc.Arbitrary<StepOf<typeof writes>[]>) {
+  const noWrites = fc.property(arbitrary, (steps) => steps.every((step) => step.kind === 'skip'))
+  return shrinkExample(noWrites, [{ kind: 'skip' }, { kind: 'write', value: 42 }])
+}
+
 test('fast-check shrinks both the sequence and the value of an explicit example', async () => {
-  expect(await shrinkWrite(writes.arbitrary())).toEqual([[{ kind: 'write', value: 0 }]])
+  expect(await shrinkWrite(writes.arbitrary())).toEqual([{ kind: 'write', value: 0 }])
 })
 
 test('a fixed shape shrinks the value of an explicit example while keeping every step', async () => {
   const pair = writes.shape(['skip', 'write'])
-  expect(await shrinkWrite(pair.arbitrary)).toEqual([
-    [{ kind: 'skip' }, { kind: 'write', value: 0 }],
-  ])
+  expect(await shrinkWrite(pair.arbitrary)).toEqual([{ kind: 'skip' }, { kind: 'write', value: 0 }])
+})
+
+test('a sequencesBy shape shrinks equal values according to their respective sources', async () => {
+  const numbers = sequencesBy({
+    higher: { examples: [42], arbitrary: fc.integer({ min: 20, max: 50 }) },
+    lower: { examples: [42], arbitrary: fc.integer({ min: 10, max: 50 }) },
+  })
+  const pair = numbers.shape(['lower', 'higher'])
+  const fails = fc.property(pair.arbitrary, () => false)
+  expect(await shrinkExample(fails, [42, 42])).toEqual([10, 20])
 })

@@ -1,12 +1,20 @@
 import * as fc from 'fast-check'
 import { expect, test } from 'vitest'
-import { challenge, finite, sequences, sequencesOf, type StepOf, unit } from './index.ts'
+import {
+  challenge,
+  finite,
+  sequences,
+  sequencesBy,
+  sequencesOf,
+  type StepOf,
+  unit,
+} from './index.ts'
 
 test('decoding UTF-8 one byte at a time agrees with decoding the whole input', async () => {
-  const bytes = sequencesOf({
-    // Splitting ¢ exposes decoders that discard a partial character between calls.
-    examples: [0xc2, 0xa2],
-    arbitrary: fc.integer({ min: 0, max: 255 }),
+  const bytes = sequencesBy({
+    lead: { examples: [0xc2], arbitrary: fc.integer({ min: 0xc2, max: 0xdf }) },
+    continuation: { examples: [0xa2], arbitrary: fc.integer({ min: 0x80, max: 0xbf }) },
+    anyByte: { examples: [0], arbitrary: fc.integer({ min: 0, max: 255 }) },
   })
   function verify({ stream, flush }: { stream: boolean; flush: boolean }, input: number[]) {
     const decoder = new TextDecoder()
@@ -17,11 +25,12 @@ test('decoding UTF-8 one byte at a time agrees with decoding the whole input', a
   }
 
   const baseline = { stream: true, flush: true }
+  const resetBetweenBytes = { stream: false, flush: true }
   const report = await challenge(verify, {
     baseline,
     variants: {
       missingFlush: { stream: true, flush: false },
-      resetBetweenBytes: { stream: false, flush: true },
+      resetBetweenBytes,
     },
     cases: bytes.through(2),
   })
@@ -29,6 +38,14 @@ test('decoding UTF-8 one byte at a time agrees with decoding the whole input', a
     { variant: 'missingFlush', example: [0xc2] },
     { variant: 'resetBetweenBytes', example: [0xc2, 0xa2] },
   ])
+  const split = bytes.shape(['lead', 'continuation'])
+  await fc.assert(
+    fc.property(
+      split.arbitrary,
+      (input) => verify(baseline, input) && !verify(resetBetweenBytes, input),
+    ),
+    { seed: 1 },
+  )
   await fc.assert(
     fc.property(bytes.arbitrary(), (input) => verify(baseline, input)),
     { seed: 1 },

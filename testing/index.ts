@@ -1,6 +1,7 @@
 export {
   finite,
   sequences,
+  sequencesBy,
   sequencesOf,
   unit,
   type Shape,
