@@ -2,15 +2,19 @@ import { expect, test } from 'vitest'
 import {
   array,
   fail,
+  literal,
   number,
   object,
   ok,
+  pipe,
   string,
+  tagged,
   tuple,
   union,
   unknown,
   type Parser,
 } from '../src/index.ts'
+import { finite, sequencesBy } from '../testing/index.ts'
 
 const nest = (depth: number, leaf: unknown) => {
   let value = leaf
@@ -23,6 +27,52 @@ const Json: Parser = union(
   string,
 )
 const Deep: Parser = array((input) => Deep(input))
+
+const wrappers = sequencesBy({
+  transform: finite((child: Parser) => pipe(child, ok)),
+  alternative: finite((child: Parser) => union(number, child)),
+  dispatch: finite((child: Parser) => tagged('kind', { node: child })),
+})
+
+for (const shape of wrappers.shapesThrough(2)) {
+  test(`detects a cycle through ${shape.kinds.join(' → ') || 'a bare object'} and accepts the repaired chain`, () => {
+    const node: Parser = object({ next: (input) => recursive(input) }, 'strip')
+    const wrapped = shape
+      .examples()
+      .at(0n)
+      .reduce((child, wrap) => wrap(child), node)
+    const recursive: Parser = union(literal(null), wrapped)
+    const tail: { kind: string; next: unknown } = { kind: 'node', next: null }
+    let input = tail
+    for (let i = 1; i < 64; i++) input = { kind: 'node', next: input }
+
+    expect(recursive(input).issues).toBeUndefined()
+    tail.next = input
+    expect(recursive(input).issues).toContainEqual({
+      message: 'nested too deeply',
+      path: Array(64).fill('next'),
+    })
+    tail.next = null
+    expect(recursive(input).issues).toBeUndefined()
+  })
+}
+
+test('a RangeError from a recursive parser propagates and releases every container', () => {
+  const error = new RangeError('out of range')
+  const leaf: Parser = (input) => {
+    if (input === 'throw') throw error
+    return string(input)
+  }
+  let wrapped: Parser = array((input) => wrapped(input))
+  for (let i = 0; i < 12; i++) wrapped = union(leaf, wrapped)
+  const tail = ['throw']
+  const input = nest(31, tail)
+
+  expect(() => wrapped(input)).toThrow(expect.toSatisfy((cause) => cause === error))
+  tail[0] = 'ok'
+  expect(wrapped(input)).toEqual(ok(input))
+  expect(Json(nest(500, 'ok')).issues).toBeUndefined()
+})
 
 test('a recursive union keeps the depth failure when earlier alternatives fill the issue budget', () => {
   const nested: Parser = union(

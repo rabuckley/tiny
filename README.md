@@ -374,6 +374,8 @@ These are all the built-in keys. They will not change without a major version.
 - **Containers nest at most 500 deep.** Each copy of tiny tracks its own active containers. A
   container rejects a deeper call or a value already on the current path. A rejected `union` member
   leaves the next member free to parse the same input, so a fallback such as `unknown` can still accept it.
+  A recursive schema that calls several parsers per level can exhaust the JavaScript stack before
+  it reaches 500 containers. The runtime's exception propagates to the caller.
 - **Use `tagged` in recursive unions.** `union` tries each member in turn, and object members that
   start alike take time exponential in the depth.
 - **The library does not limit your regular expressions.** One that backtracks can take
