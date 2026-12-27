@@ -9,4 +9,5 @@ export {
   type Values,
 } from './sequences.ts'
 export type { IndexedSearch, Search } from './search.ts'
+export { patternOf, patterns, type Pattern } from './patterns.ts'
 export { challenge } from './challenge.ts'

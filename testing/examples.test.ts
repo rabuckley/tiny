@@ -2,10 +2,10 @@ import * as fc from 'fast-check'
 import { expect, test } from 'vitest'
 import {
   challenge,
-  finite,
+  patternOf,
+  patterns,
   sequences,
   sequencesBy,
-  sequencesOf,
   type StepOf,
   unit,
 } from './index.ts'
@@ -53,7 +53,7 @@ test('decoding UTF-8 one byte at a time agrees with decoding the whole input', a
 })
 
 test('a capacity-two LRU cache hits on either of the two most recent distinct keys', async () => {
-  const requests = sequencesOf(finite(0, 1, 2))
+  const requests = patterns({ maxDistinct: 3 })
   function verify(policy: 'lru' | 'fifo', keys: unknown[]) {
     const cache = new Set<unknown>()
     return keys.every((key, index) => {
@@ -74,14 +74,16 @@ test('a capacity-two LRU cache hits on either of the two most recent distinct ke
     })
 
   expect((await search(requests.through(4))).survivors).toEqual(['fifo'])
-  const pattern = (await search(requests.ofLength(5))).caught[0]!.example
-  expect(pattern).toEqual([0, 1, 0, 2, 0])
+  const report = await search(requests.ofLength(5))
+  expect(report.checked).toBe(41)
+  const witness = report.caught[0]!.example
+  expect(witness).toEqual([0, 1, 0, 2, 0])
 
-  // Rename each key once so shrinking preserves both hits and evictions.
-  const names = fc.uniqueArray(fc.string(), { minLength: 3, maxLength: 3 })
+  const { width, fill } = patternOf(witness)
+  const names = fc.uniqueArray(fc.string(), { minLength: width, maxLength: width })
   await fc.assert(
     fc.property(names, (table) => {
-      const keys = pattern.map((slot) => table[slot]!)
+      const keys = fill(table)
       return verify('lru', keys) && !verify('fifo', keys)
     }),
     { seed: 1 },

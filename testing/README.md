@@ -5,9 +5,12 @@ When you find a failure, keep the parts that matter fixed as you vary the rest.
 
 - A **shape** fixes the order of the kinds. A UTF-8 decoder might fail on a lead
   byte followed by a continuation byte.
+- A **pattern** fixes which values repeat. A cache might fail on `A B A C A`
+  regardless of the three distinct keys you choose.
 
 Use `sequences` for tagged operations, `sequencesBy` for named groups of existing
 values, or `sequencesOf` for a single pool of values. The first two support shapes.
+Use `patterns` separately when you can freely rename values.
 
 | Search               | Which steps run, in what order?         | Where do their arguments come from? |
 | -------------------- | --------------------------------------- | ----------------------------------- |
@@ -32,6 +35,8 @@ import * as fc from 'fast-check'
 import {
   challenge,
   finite,
+  patternOf,
+  patterns,
   sequences,
   sequencesBy,
   sequencesOf,
@@ -224,9 +229,39 @@ The [cache example](examples.test.ts) finds `[0, 1, 0, 2, 0]`, the first sequenc
 distinguishes LRU from FIFO. Reading `0` again makes it the most recently used key.
 When `2` arrives, LRU evicts `1` and FIFO evicts `0`. The last read exposes the difference.
 
-To preserve **which keys repeat**, generate three distinct strings with `fc.uniqueArray`
-and use each number as an index into that array. Even as the strings shrink, the same
-requests hit the cache and the same keys get evicted.
+Number each new key in order of first appearance. For three keys, the 243 possible
+histories of length five reduce to 41 patterns. This reduction is sound when renaming
+keys preserves the behaviour under test. If a key like `'__proto__'` matters, test it explicitly.
+
+```ts
+const histories = patterns({ maxDistinct: 3 })
+assert.equal(histories.ofLength(5).count(), 41n)
+assert.deepStrictEqual(
+  [...histories.ofLength(2)],
+  [
+    [0, 0],
+    [0, 1],
+  ],
+)
+
+const pattern = patternOf(['a', 'b', 'a', 'c', 'a'])
+assert.deepStrictEqual(pattern.slots, [0, 1, 0, 2, 0])
+assert.deepStrictEqual(pattern.fill([7, 8, 9]), [7, 8, 7, 9, 7])
+
+const names = fc.uniqueArray(fc.string(), { minLength: pattern.width, maxLength: pattern.width })
+await fc.assert(
+  fc.property(names.map(pattern.fill), (input) => {
+    assert.deepStrictEqual(patternOf(input).slots, pattern.slots)
+  }),
+  { seed: 1 },
+)
+```
+
+`patterns` takes a positive safe integer cap. Its `through` and `ofLength` return
+unindexed `Search<number[]>` iterators, shortest first and lexicographic within
+each length. `patternOf` uses the same equality as a JavaScript `Map`. `fill`
+requires exactly one distinct replacement per slot. Choose a generator that can
+produce enough distinct values or fast-check may retry indefinitely.
 
 ## Development
 
