@@ -1,0 +1,117 @@
+import * as fc from 'fast-check'
+import { expect, test } from 'vitest'
+import { challenge, finite, sequences, sequencesOf, type StepOf, unit } from './index.ts'
+
+test('decoding UTF-8 one byte at a time agrees with decoding the whole input', async () => {
+  const bytes = sequencesOf({
+    // Splitting ¢ exposes decoders that discard a partial character between calls.
+    examples: [0xc2, 0xa2],
+    arbitrary: fc.integer({ min: 0, max: 255 }),
+  })
+  function verify({ stream, flush }: { stream: boolean; flush: boolean }, input: number[]) {
+    const decoder = new TextDecoder()
+    let text = ''
+    for (const byte of input) text += decoder.decode(Uint8Array.of(byte), { stream })
+    if (flush) text += decoder.decode()
+    return text === new TextDecoder().decode(Uint8Array.from(input))
+  }
+
+  const baseline = { stream: true, flush: true }
+  const report = await challenge(verify, {
+    baseline,
+    variants: {
+      missingFlush: { stream: true, flush: false },
+      resetBetweenBytes: { stream: false, flush: true },
+    },
+    cases: bytes.through(2),
+  })
+  expect(report.caught).toMatchObject([
+    { variant: 'missingFlush', example: [0xc2] },
+    { variant: 'resetBetweenBytes', example: [0xc2, 0xa2] },
+  ])
+  await fc.assert(
+    fc.property(bytes.arbitrary(), (input) => verify(baseline, input)),
+    { seed: 1 },
+  )
+})
+
+test('a capacity-two LRU cache hits on either of the two most recent distinct keys', async () => {
+  const requests = sequencesOf(finite('a', 'b', 'c'))
+  function verify(policy: 'lru' | 'fifo', keys: string[]) {
+    const cache = new Set<string>()
+    return keys.every((key, index) => {
+      const hit = cache.has(key)
+      if (policy === 'lru') cache.delete(key)
+      cache.add(key)
+      if (cache.size > 2) cache.delete(cache.values().next().value!)
+
+      const recent = [...new Set(keys.slice(0, index).toReversed())].slice(0, 2)
+      return hit === recent.includes(key)
+    })
+  }
+  const search = (length: number) =>
+    challenge(verify, {
+      baseline: 'lru',
+      variants: { fifo: 'fifo' },
+      cases: requests.through(length),
+    })
+
+  expect((await search(4)).survivors).toEqual(['fifo'])
+  expect((await search(5)).caught[0]?.example).toEqual(['a', 'b', 'a', 'c', 'a'])
+})
+
+test('undo and redo follow the current history branch after a new edit', async () => {
+  const edits = sequences({
+    write: { examples: ['a', 'b'], arbitrary: fc.string() },
+    undo: unit,
+    redo: unit,
+  })
+  type Edit = StepOf<typeof edits>
+
+  function replay(clearRedo: boolean, steps: Edit[]) {
+    const past = ['']
+    const future: string[] = []
+    for (const step of steps) {
+      if (step.kind === 'write') {
+        past.push(step.value)
+        if (clearRedo) future.length = 0
+      } else if (step.kind === 'undo' && past.length > 1) future.push(past.pop()!)
+      else if (step.kind === 'redo' && future.length > 0) past.push(future.pop()!)
+    }
+    return past.at(-1)
+  }
+
+  function verify(clearRedo: boolean, steps: Edit[]) {
+    const timeline = ['']
+    let cursor = 0
+    for (const step of steps) {
+      if (step.kind === 'write') {
+        cursor++
+        timeline.splice(cursor)
+        timeline.push(step.value)
+      } else if (step.kind === 'undo') cursor = Math.max(0, cursor - 1)
+      else cursor = Math.min(timeline.length - 1, cursor + 1)
+    }
+    return replay(clearRedo, steps) === timeline[cursor]
+  }
+
+  const report = await challenge(verify, {
+    baseline: true,
+    variants: { staleRedo: false },
+    cases: edits.through(4),
+  })
+  expect(report.caught[0]?.example).toEqual([
+    { kind: 'write', value: 'a' },
+    { kind: 'undo' },
+    { kind: 'write', value: 'b' },
+    { kind: 'redo' },
+  ])
+
+  for (const { arbitrary } of edits.shapesThrough(4)) {
+    // oxlint-disable-next-line no-await-in-loop -- Finish shrinking a failure before moving on.
+    await fc.assert(
+      fc.property(arbitrary, (steps) => verify(true, steps)),
+      { seed: 1, numRuns: 5 },
+    )
+  }
+})

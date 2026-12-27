@@ -1,2 +1,2 @@
-export { sequences, unit, type StepOf } from './sequences.ts'
+export { finite, sequences, sequencesOf, unit, type StepOf } from './sequences.ts'
 export { challenge } from './challenge.ts'

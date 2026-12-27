@@ -26,15 +26,25 @@ type Sequences<S> = {
   /** Generate shrinkable sequences from the arbitraries. */
   arbitrary: (constraints?: fc.ArrayConstraints) => fc.Arbitrary<S[]>
 }
+type NamedSequences<S extends { kind: string }> = Sequences<S> & {
+  /** Enumerate kind sequences, keeping each shape fixed while fast-check shrinks the values. */
+  shapesThrough: (
+    maxLength: number,
+  ) => Generator<{ kinds: readonly S['kind'][]; arbitrary: fc.Arbitrary<S[]> }, void>
+}
 export type StepOf<T> = T extends Sequences<infer S> ? S : never
 
-function* through<S>(examples: (() => S)[], maxLength: number): Generator<S[], void> {
+function* through<S>(
+  examples: readonly S[],
+  maxLength: number,
+  copy = (value: S) => value,
+): Generator<S[], void> {
   if (!Number.isSafeInteger(maxLength) || maxLength < 0)
     throw new RangeError('expected a non-negative integer length')
 
   const indices: number[] = []
   while (indices.length <= maxLength) {
-    yield indices.map((index) => examples[index]!())
+    yield indices.map((index) => copy(examples[index]!))
 
     // Count from the right. When every position rolls over, start the next length.
     let i = indices.length - 1
@@ -47,6 +57,17 @@ function* through<S>(examples: (() => S)[], maxLength: number): Generator<S[], v
   }
 }
 
+function search<S>(
+  examples: readonly S[],
+  step: fc.Arbitrary<S>,
+  copy?: (value: S) => S,
+): Sequences<S> {
+  return {
+    through: (maxLength) => through(examples, maxLength, copy),
+    arbitrary: (constraints) => fc.array(step, constraints),
+  }
+}
+
 function* checkedExamples<T>(examples: readonly T[], label = 'examples') {
   if (examples.length === 0) throw new RangeError(`expected at least one entry in ${label}`)
   for (let i = 0; i < examples.length; i++) {
@@ -55,11 +76,24 @@ function* checkedExamples<T>(examples: readonly T[], label = 'examples') {
   }
 }
 
-export function sequences<const K extends Kinds>(kinds: K & CheckedKinds<K>): Sequences<StepFor<K>>
+/** Use the same nonempty list for enumeration and generation, preserving duplicates. */
+export function finite<const V extends readonly unknown[]>(...values: V): Values<V[number]> {
+  if (values.length === 0) throw new RangeError('expected at least one value')
+  return { examples: values, arbitrary: fc.constantFrom<V[number]>(...values) }
+}
+
+/** Enumerate and generate sequences of the values themselves. */
+export function sequencesOf<T>({ examples, arbitrary }: Values<T>): Sequences<T> {
+  return search([...checkedExamples(examples)], arbitrary)
+}
+
+export function sequences<const K extends Kinds>(
+  kinds: K & CheckedKinds<K>,
+): NamedSequences<StepFor<K>>
 export function sequences(kinds: Kinds) {
   type Step = { kind: string; value?: unknown }
-  const examples: (() => Step)[] = []
-  const arbitraries: fc.Arbitrary<Step>[] = []
+  const examples: Step[] = []
+  const choices: { kind: string; arbitrary: fc.Arbitrary<Step> }[] = []
   // Records can also shrink explicit examples, which have no generation context.
   const plain = { noNullPrototype: true }
   for (const kind of Reflect.ownKeys(kinds)) {
@@ -67,18 +101,25 @@ export function sequences(kinds: Kinds) {
     const values = kinds[kind]!
     const name = fc.constant(kind)
     if (values === unit) {
-      examples.push(() => ({ kind }))
-      arbitraries.push(fc.record({ kind: name }, plain))
+      examples.push({ kind })
+      choices.push({ kind, arbitrary: fc.record({ kind: name }, plain) })
     } else {
       for (const value of checkedExamples(values.examples, `examples for ${kind}`))
-        examples.push(() => ({ kind, value }))
-      arbitraries.push(fc.record({ kind: name, value: values.arbitrary }, plain))
+        examples.push({ kind, value })
+      choices.push({ kind, arbitrary: fc.record({ kind: name, value: values.arbitrary }, plain) })
     }
   }
-  if (arbitraries.length === 0) throw new RangeError('expected at least one kind')
-  const step = fc.oneof(...arbitraries)
+  if (choices.length === 0) throw new RangeError('expected at least one kind')
+  const step = fc.oneof(...choices.map((choice) => choice.arbitrary))
   return {
-    through: (maxLength: number) => through(examples, maxLength),
-    arbitrary: (constraints?: fc.ArrayConstraints) => fc.array(step, constraints),
+    ...search(examples, step, (example) => ({ ...example })),
+    *shapesThrough(maxLength: number) {
+      for (const shape of through(choices, maxLength)) {
+        yield {
+          kinds: shape.map((choice) => choice.kind),
+          arbitrary: fc.tuple(...shape.map((choice) => choice.arbitrary)),
+        }
+      }
+    },
   }
 }
