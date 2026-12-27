@@ -1,4 +1,3 @@
-import * as fc from 'fast-check'
 import { expect, test } from 'vitest'
 import {
   array,
@@ -78,13 +77,12 @@ test('a depth failure leaves the real issues of later siblings intact', () => {
 })
 
 test('every sibling can use the full remaining depth, even when inputs are shared', () => {
-  return fc.assert(
-    fc.property(fc.integer({ min: 1, max: 499 }), fc.boolean(), (depth, reverse) => {
-      const shared = nest(500 - depth, 'ok')
-      const siblings = [shared, shared, ['shallow']]
-      const input = nest(depth - 1, reverse ? siblings.toReversed() : siblings)
+  for (let depth = 1; depth < 500; depth++) {
+    const shared = nest(500 - depth, 'ok')
+    const siblings = [shared, shared, ['shallow']]
+    for (const order of [siblings, siblings.toReversed()]) {
+      const input = nest(depth - 1, order)
       expect(Json(input)).toEqual(ok(input))
-    }),
-    { seed: 1 },
-  )
+    }
+  }
 })

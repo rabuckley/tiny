@@ -63,6 +63,9 @@ const replacements: [RegExp, ...string[]][] = [
   [/, \.\.\.\w+/gu, ''],
   [/\.\.\.\w+, /gu, ''],
   [/\bhasOwn\((\w+), (\w+)\)/gu, '($2 in $1)'],
+  // A direct call skips result validation at just one parser boundary.
+  [/\brun\((\w+(?:\(\w+\))?), /gu, '$1('],
+  [/run\(next, result\.value\)/gu, '($&, $&)'],
   [/keys\.some\(hasOwnProperty, Object\.prototype\)/gu, 'false'],
   [/Number\.isFinite/gu, 'Number.isInteger', '!Number.isNaN'],
   [/Array\.isArray\(/gu, 'Boolean('],
@@ -150,6 +153,11 @@ function makeCopy(): string {
   cpSync(join(root, 'src'), join(copy, 'src'), {
     recursive: true,
     filter: (path) => !/\.(js|d\.ts)$/u.test(path),
+  })
+  cpSync(join(root, 'testing'), join(copy, 'testing'), {
+    recursive: true,
+    filter: (path) =>
+      !path.endsWith('dist') && !path.endsWith('.test.ts') && !path.endsWith('node_modules'),
   })
   for (const name of ['test', 'package.json', 'tsconfig.json', 'vitest.config.ts'])
     if (existsSync(join(root, name)))

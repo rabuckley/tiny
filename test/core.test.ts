@@ -31,8 +31,14 @@ const issuesOf = (result: Result): readonly Issue[] => {
 
 const issue = (message: string, ...path: PropertyKey[]): Issue => ({ message, path })
 
-/** `JSON.parse` makes `__proto__` an own key, where an object literal would set the prototype. */
-const json = (text: string): unknown => JSON.parse(text)
+const thrownBy = (run: () => unknown): unknown => {
+  try {
+    run()
+  } catch (error) {
+    return error
+  }
+  throw new Error('expected a throw')
+}
 
 const withPollutedPrototype = <T>(key: string, value: unknown, run: () => T): T => {
   Object.defineProperty(Object.prototype, key, {
@@ -127,20 +133,33 @@ test('an empty choice explains why no input matches', () => {
 })
 
 describe('pipe', () => {
-  test('hands the parsed value on and returns what the next step returns', () => {
-    const length = pipe(string, (s) => ok(s.length))
-    expect(length('abc')).toStrictEqual(ok(3))
-    expect(pipe(length, literal(3))('abc')).toStrictEqual(ok(3))
-    expect(issuesOf(pipe(length, literal(3))('ab'))).toStrictEqual([
-      { ...issue('expected 3'), code: 'expected one of', values: ['3'] },
-    ])
-  })
+  test.each([
+    [2, fail('expected string')],
+    ['abc', fail('expected number')],
+    ['0', fail('expected positive')],
+    ['2', ok(2)],
+  ] as const)(
+    'regrouping steps or inserting an identity preserves the result for %j',
+    (input, expected) => {
+      const convert = (value: unknown) => number(Number(value))
+      const positive = check(number, (n) => n > 0, 'expected positive')
+      const parser = pipe(pipe(string, convert), positive)
+      expect(parser(input)).toStrictEqual(expected)
+      expect(pipe(string, pipe(convert, positive))(input)).toStrictEqual(expected)
+      expect(pipe(unknown, parser)(input)).toStrictEqual(expected)
+      expect(pipe(parser, unknown)(input)).toStrictEqual(expected)
+    },
+  )
 
-  test('does not run the next step on a rejected value', () => {
-    const parser = pipe(string, () => {
-      throw new Error('unreachable')
+  test('runs the next step once for each success', () => {
+    const received: string[] = []
+    const parser = pipe(string, (value) => {
+      received.push(value)
+      return ok(value.length)
     })
-    expect(issuesOf(parser(1))).toStrictEqual([issue('expected string')])
+    expect(parser(1)).toStrictEqual(fail('expected string'))
+    expect(parser('abc')).toStrictEqual(ok(3))
+    expect(received).toStrictEqual(['abc'])
   })
 
   test('a cross-field check can blame a nested key', () => {
@@ -155,16 +174,14 @@ describe('pipe', () => {
 })
 
 describe('union', () => {
-  test('the first parser to succeed wins, and later ones do not run', () => {
-    const parser = union(
-      number,
-      pipe(string, (s) => ok(`first ${s}`)),
-      pipe(string, () => {
-        throw new Error('unreachable')
-      }),
-    )
-    expect(parse(parser, 1)).toBe(1)
-    expect(parse(parser, 'a')).toBe('first a')
+  test.each([0, 1, 2])('stops at the first match after %i rejections', (first) => {
+    const calls: number[] = []
+    const choices = [0, 1, 2].map((i) => (value: unknown) => {
+      calls.push(i)
+      return i < first ? { issues: [] } : ok([i, value])
+    })
+    expect(union(...choices)('a')).toStrictEqual(ok([first, 'a']))
+    expect(calls).toStrictEqual([0, 1, 2].slice(0, first + 1))
   })
 
   test('reports the issues of every member in order, with their paths', () => {
@@ -260,23 +277,6 @@ describe('data for translation', () => {
     ])
   })
 
-  test('it survives nesting in every container', () => {
-    const bad = () => fail('expected 8+ characters', [], data)
-    const nested = object({ a: array(tuple(record(union(bad, bad)))) })
-    const expected = { ...located, path: ['a', 0, 0, 'k'] }
-    expect(issuesOf(nested({ a: [[{ k: 1 }]] }))).toStrictEqual([expected, expected])
-    expect(standard(nested)['~standard'].validate({ a: [[{ k: 1 }]] })).toStrictEqual({
-      issues: [expected, expected],
-    })
-  })
-
-  test('an empty code survives nesting', () => {
-    const empty = { code: '', values: [] }
-    expect(issuesOf(array(() => fail('no', [], empty))([1]))).toStrictEqual([
-      { message: 'no', path: [0], ...empty },
-    ])
-  })
-
   test('the issues of a literal can be serialised, whatever its values', () => {
     const issues = issuesOf(literal(1n, Symbol('s'))(0))
     expect(structuredClone(issues)).toStrictEqual(issues)
@@ -315,25 +315,17 @@ describe('tuple', () => {
 })
 
 describe('object keys', () => {
-  test.each(['strict', true, null, number])(
-    'rejects an invalid unknownKeys argument (%#)',
-    (option) => {
-      expect(() => object({}, option as any)).toThrow(new TypeError("expected 'strip'"))
-    },
-  )
+  test.each(['strict', true, null, number])('rejects invalid unknownKeys (%#)', (option) => {
+    expect(() => object({}, option as any)).toThrow(new TypeError("expected 'strip'"))
+  })
 
-  test.each([{}, null, { optional: true }])(
-    'rejects an invalid field at construction (%#)',
-    (field) => {
-      expect(() => object({ a: field as any })).toThrow(new TypeError('expected parser'))
-    },
-  )
+  test.each([{}, null, { optional: true }])('rejects invalid fields (%#)', (field) => {
+    expect(() => object({ a: field as any })).toThrow(new TypeError('expected parser'))
+  })
 
   test('parses every key and returns only the parsed values', () => {
-    expect(parse(object({ a: numericText, b: boolean }), { b: true, a: '1' })).toStrictEqual({
-      a: 1,
-      b: true,
-    })
+    const parser = object({ a: numericText, b: boolean })
+    expect(parser({ b: true, a: '1' })).toStrictEqual(ok({ a: 1, b: true }))
     expect(parse(object({}), {})).toStrictEqual({})
   })
 
@@ -362,26 +354,51 @@ describe('object keys', () => {
   })
 
   test("'strip' does not reach into nested objects", () => {
-    expect(issuesOf(object({ a: object({}) }, 'strip')({ a: { x: 1 }, y: 1 }))).toStrictEqual([
-      issue('unexpected key', 'a', 'x'),
-    ])
+    const parser = object({ a: object({}) }, 'strip')
+    expect(parser({ a: { x: 1 }, y: 1 })).toStrictEqual(fail('unexpected key', ['a', 'x']))
   })
 
-  test('a present undefined is a value, not an absent key', () => {
+  test.each([undefined, 'strip'] as const)('distinguishes undefined from omission (%s)', (mode) => {
     const maybe = union(number, literal(undefined))
-    expect(parse(object({ a: maybe }), { a: undefined })).toStrictEqual({ a: undefined })
-    expect(issuesOf(object({ a: maybe })({}))).toStrictEqual([issue('missing key', 'a')])
-
-    expect(parse(object({ a: optional(maybe) }), { a: undefined })).toStrictEqual({ a: undefined })
-    expect(parse(object({ a: optional(maybe) }), {})).toStrictEqual({})
-    expect(issuesOf(object({ a: optional(number) })({ a: undefined }))).toStrictEqual([
-      issue('expected number', 'a'),
-    ])
+    expect(object({ a: maybe }, mode)({})).toStrictEqual(fail('missing key', ['a']))
+    expect(object({ a: optional(maybe) }, mode)({})).toStrictEqual(ok({}))
+    for (const field of [maybe, optional(maybe)]) {
+      const parser = object({ a: field }, mode)
+      expect(parser({ a: undefined })).toStrictEqual(ok({ a: undefined }))
+      expect(parser({ a: 1 })).toStrictEqual(ok({ a: 1 }))
+    }
+    for (const field of [number, optional(number)]) {
+      const parser = object({ a: field }, mode)
+      expect(parser({ a: undefined })).toStrictEqual(fail('expected number', ['a']))
+      expect(parser({ a: 'x' })).toStrictEqual(fail('expected number', ['a']))
+    }
   })
 
-  test('the parser of an absent optional key does not run', () => {
-    const withDefault = pipe(unknown, () => ok('default'))
-    expect(parse(object({ a: optional(withDefault) }), {})).toStrictEqual({})
+  test.each([
+    ['absent', {}],
+    ['hidden', Object.defineProperty({}, 'a', { value: 1 })],
+    ['inherited', Object.create({ __proto__: null, a: 1 })],
+  ])('skips the field parser when a key is %s', (_, input) => {
+    const unexpected = () => {
+      throw new Error('read a missing key')
+    }
+    for (const mode of [undefined, 'strip'] as const) {
+      expect(object({ a: unexpected }, mode)(input)).toStrictEqual(fail('missing key', ['a']))
+      expect(object({ a: optional(unexpected) }, mode)(input)).toStrictEqual(ok({}))
+    }
+  })
+
+  test.each([number, string])('object and record read each present field once (%#)', (field) => {
+    const shape = { a: field, b: optional(field), ['__proto__']: field, toString: field }
+    const keys = Object.keys(shape)
+    for (const parser of [object(shape), object(shape, 'strip'), record(field)]) {
+      const input = {}
+      const reads: string[] = []
+      for (const key of keys)
+        Object.defineProperty(input, key, { enumerable: true, get: () => reads.push(key) })
+      parser(input)
+      expect(reads.toSorted()).toEqual(keys.toSorted())
+    }
   })
 
   test('a callable field stays required even if it has an optional property', () => {
@@ -406,9 +423,9 @@ describe('object keys', () => {
   test('declared string keys are checked even if hidden on the shape', () => {
     const shape = Object.defineProperty({ id: number }, 'id', { enumerable: false })
     const parser = object(shape)
-    expect(issuesOf(parser({}))).toStrictEqual([issue('missing key', 'id')])
-    expect(issuesOf(parser({ id: 'x' }))).toStrictEqual([issue('expected number', 'id')])
-    expect(parse(parser, { id: 1 }).id).toBe(1)
+    expect(parser({})).toStrictEqual(fail('missing key', ['id']))
+    expect(parser({ id: 'x' })).toStrictEqual(fail('expected number', ['id']))
+    expect(parser({ id: 1 })).toStrictEqual(ok({ id: 1 }))
   })
 
   test('changing the shape afterwards does not change the parser', () => {
@@ -421,11 +438,8 @@ describe('object keys', () => {
 
 describe('record', () => {
   test('accepts any keys and parses every value', () => {
-    expect(parse(record(numericText), { a: '1', b: '2' })).toStrictEqual({
-      __proto__: null,
-      a: 1,
-      b: 2,
-    })
+    const result = parse(record(numericText), { a: '1', b: '2' })
+    expect(result).toStrictEqual({ __proto__: null, a: 1, b: 2 })
     expect(parse(record(string), {})).toStrictEqual({ __proto__: null })
   })
 
@@ -449,7 +463,7 @@ describe('which objects count as plain', () => {
 
   test.each(parsers)('%s rejects everything else', (_, parser) => {
     for (const input of [null, undefined, 1, 'a', [], [1], () => 1])
-      expect(issuesOf(parser(input))).toStrictEqual([issue('expected object')])
+      expect(parser(input)).toStrictEqual(fail('expected object'))
     for (const input of [
       new Point(),
       new Map(),
@@ -463,17 +477,20 @@ describe('which objects count as plain', () => {
       Object.create({ a: 1 }),
       runInNewContext('new Map()'),
     ])
-      expect(issuesOf(parser(input))).toStrictEqual([issue('expected plain object')])
+      expect(parser(input)).toStrictEqual(fail('expected plain object'))
   })
 
   test.each(parsers)('%s accepts null-prototype and cross-realm objects', (kind, parser) => {
-    const nullPrototype = Object.assign(Object.create(null), { a: 1 })
-    const expected = kind === 'record' ? nullPrototype : { a: 1 }
-    expect(parser(nullPrototype)).toStrictEqual(ok(expected))
-    expect(parser(runInNewContext('({ a: 1 })'))).toStrictEqual(ok(expected))
-    expect(parser(runInNewContext('Object.assign(Object.create(null), { a: 1 })'))).toStrictEqual(
-      ok(expected),
-    )
+    const prototype = kind === 'record' ? null : Object.prototype
+    for (const input of [
+      { __proto__: null, a: 1 },
+      runInNewContext('({ a: 1 })'),
+      runInNewContext('({ __proto__: null, a: 1 })'),
+    ]) {
+      const result = parse(parser, input)
+      expect(Object.getPrototypeOf(result)).toBe(prototype)
+      expect(Object.entries(result)).toEqual([['a', 1]])
+    }
   })
 })
 
@@ -482,17 +499,13 @@ describe('keys that also exist on Object.prototype', () => {
 
   test.each(names)('%s is an ordinary key in a shape', (name) => {
     const parser = object({ [name]: number, other: number })
-    const result = parse(parser, json(`{ "${name}": 1, "other": 2 }`))
-    expect(Object.entries(result)).toEqual([
-      [name, 1],
-      ['other', 2],
-    ])
+    const input = Object.freeze({ [name]: 1, other: 2 })
+    const result = parse(parser, input)
+    expect(Object.entries(result)).toEqual(Object.entries(input))
     expect(Object.getPrototypeOf(result)).toBeNull()
 
-    expect(issuesOf(parser({ other: 2 }))).toStrictEqual([issue('missing key', name)])
-    expect(issuesOf(parser(json(`{ "${name}": {}, "other": 2 }`)))).toStrictEqual([
-      issue('expected number', name),
-    ])
+    expect(parser({ other: 2 })).toStrictEqual(fail('missing key', [name]))
+    expect(parser({ [name]: {}, other: 2 })).toStrictEqual(fail('expected number', [name]))
   })
 
   test.each(names)('%s is an ordinary optional key in a shape', (name) => {
@@ -504,8 +517,8 @@ describe('keys that also exist on Object.prototype', () => {
   })
 
   test.each(names)('%s is an ordinary unexpected key in the input', (name) => {
-    const input = json(`{ "${name}": { "admin": true } }`)
-    expect(issuesOf(object({})(input))).toStrictEqual([issue('unexpected key', name)])
+    const input = { [name]: { admin: true } }
+    expect(object({})(input)).toStrictEqual(fail('unexpected key', [name]))
 
     const stripped = parse(object({}, 'strip'), input)
     expect(Object.keys(stripped)).toEqual([])
@@ -514,13 +527,9 @@ describe('keys that also exist on Object.prototype', () => {
 
   test.each(names)('%s is an ordinary key in a record', (name) => {
     expect(parse(record(number), {})[name]).toBeUndefined()
-    const input = json(`{ "a": 1, "${name}": { "admin": true }, "b": 2 }`)
+    const input = Object.freeze({ a: 1, [name]: Object.freeze({ admin: true }), b: 2 })
     const result = parse(record(unknown), input)
-    expect(Object.entries(result)).toEqual([
-      ['a', 1],
-      [name, { admin: true }],
-      ['b', 2],
-    ])
+    expect(Object.entries(result)).toEqual(Object.entries(input))
     expect(Object.getPrototypeOf(result)).toBeNull()
   })
 })
@@ -533,13 +542,9 @@ describe('polluted Object.prototype', () => {
     expect(result).toStrictEqual({ value: undefined })
   })
 
-  test('an inherited key does not stand in for a missing one', () => {
-    const results = withPollutedPrototype('a', 1, () => [
-      object({ a: number })({}),
-      object({ a: number }, 'strip')({}),
-    ])
-    for (const result of results)
-      expect(issuesOf(result)).toStrictEqual([issue('missing key', 'a')])
+  test.each([undefined, 'strip'] as const)('an inherited key stays missing (%s)', (mode) => {
+    const result = withPollutedPrototype('a', 1, () => object({ a: number }, mode)({}))
+    expect(result).toStrictEqual(fail('missing key', ['a']))
   })
 
   test('an inherited key is neither unexpected nor copied', () => {
@@ -560,16 +565,57 @@ describe('polluted Object.prototype', () => {
 })
 
 describe('parsers written by users', () => {
-  test.each([1, {}, { value: undefined }, Promise.resolve(ok(1)), { __proto__: ok(undefined) }])(
-    'a result without its own issues key cannot pass as a valid undefined (%#)',
-    (raw) => {
-      const invalid = () => raw as any
-      expect(() => array(invalid)([1])).toThrow(TypeError)
-      expect(() => pipe(number, invalid)(1)).toThrow(TypeError)
-      expect(() => parse(invalid, 1)).toThrow(TypeError)
-      expect(() => standard(invalid)['~standard'].validate(1)).toThrow(TypeError)
-    },
+  const same = (value: unknown) => value
+  const wrappers: [
+    name: string,
+    wrap: (parser: Parser) => Parser,
+    shape: (value: unknown) => unknown,
+    path: PropertyKey[],
+  ][] = [
+    ['array', array, (x) => [x], [0]],
+    ['tuple', (p) => tuple(p), (x) => [x], [0]],
+    ['object', (p) => object({ a: p }), (x) => ({ a: x }), ['a']],
+    ['optional', (p) => object({ b: optional(p) }), (x) => ({ b: x }), ['b']],
+    ['record', record, (x) => ({ __proto__: null, k: x }), ['k']],
+    ['union', (p) => union(p), same, []],
+    ['pipe first', (p) => pipe(p, unknown), same, []],
+    ['pipe next', (p) => pipe(unknown, p), same, []],
+    ['check', (p) => check(p, () => true, 'no'), same, []],
+    ['tagged', (p) => tagged('type', { a: p }), same, []],
+    ['standard', standard, same, []],
+    ['validate', (p) => standard(p)['~standard'].validate, same, []],
+  ]
+
+  const consumers: [string, (parser: Parser) => unknown][] = wrappers.map(([name, wrap, shape]) => [
+    name,
+    (p) => wrap(p)(shape({ type: 'a' })),
+  ])
+  consumers.push(
+    ['parse', (p) => parse(p, 1)],
+    ['union with fallback', (p) => union(p, unknown)(1)],
   )
+
+  describe.each(consumers)('%s', (_, run) => {
+    test.each([
+      undefined,
+      null,
+      1,
+      {},
+      { value: undefined },
+      Promise.resolve(ok(1)),
+      { __proto__: ok(undefined) },
+    ])('rejects a result without its own issues key (%#)', (raw) => {
+      expect(() => run(() => raw as any)).toThrow(TypeError)
+    })
+
+    test('propagates the original exception', () => {
+      const error = new Error('mine')
+      const throws = (): never => {
+        throw error
+      }
+      expect(thrownBy(() => run(throws))).toBe(error)
+    })
+  })
 
   test('a result with its own issues key needs no prototype', () => {
     const parser = () => ({ __proto__: null, value: 1, issues: undefined })
@@ -581,26 +627,37 @@ describe('parsers written by users', () => {
     expect(() => parse(() => result as any, 0)).toThrow(new TypeError('expected result'))
   })
 
-  const nestings: [string, (parser: Parser) => Parser, unknown, PropertyKey[]][] = [
-    ['array', array, [0], [0]],
-    ['tuple', (parser) => tuple(parser), [0], [0]],
-    ['object', (parser) => object({ a: parser }), { a: 0 }, ['a']],
-    ['optional', (parser) => object({ a: optional(parser) }), { a: 0 }, ['a']],
-    ['record', record, { a: 0 }, ['a']],
-    ['union', (parser) => union(parser), 0, []],
-    ['pipe', (parser) => pipe(parser, unknown), 0, []],
-  ]
-
-  test.each(nestings)('a Fail without issues is still a rejection inside %s', (_, wrap, input) => {
-    expect(issuesOf(wrap(() => ({ issues: [] }))(input))).toStrictEqual([])
+  const key = Symbol('key')
+  const failure = (...path: PropertyKey[]) => ({
+    issues: [
+      { ...issue('short', ...path, key), code: 'min length', values: [8] },
+      { ...issue('code only', ...path, 'x'), code: '' },
+      { ...issue('values only', ...path), values: [] },
+    ],
   })
 
-  test.each(nestings)('one Fail can be returned repeatedly inside %s', (_, wrap, input, path) => {
-    const shared = fail('no', ['x'])
-    const parser = wrap(() => shared)
-    for (let i = 0; i < 2; i++)
-      expect(issuesOf(parser(input))).toStrictEqual([issue('no', ...path, 'x')])
-    expect(shared.issues).toStrictEqual([issue('no', 'x')])
+  describe.each(wrappers)('%s around', (_outer, outer, outside, prefix) => {
+    test.each(wrappers)(
+      '%s preserves values and prefixes only issue paths',
+      (_inner, inner, inside, path) => {
+        const leaf = { type: 'a' }
+        // A hidden tag selects the outer branch without adding a key for inner objects or records.
+        const input = outside(Object.defineProperty(inside(leaf), 'type', { value: 'a' }))
+        const wrap = (parser: Parser) => outer(inner(parser))
+        for (const value of [undefined, fail('data')]) {
+          const parser = wrap((received) => {
+            expect(received).toBe(leaf)
+            return ok(value)
+          })
+          expect(parser(input)).toStrictEqual(ok(outside(inside(value))))
+        }
+        expect(wrap(() => ({ issues: [] }))(input)).toStrictEqual({ issues: [] })
+        const shared = failure()
+        const reject = wrap(() => shared)
+        for (let i = 0; i < 2; i++) expect(reject(input)).toStrictEqual(failure(...prefix, ...path))
+        expect(shared).toStrictEqual(failure())
+      },
+    )
   })
 
   test('one Fail can be returned for several items of the same input', () => {
@@ -708,35 +765,6 @@ test('objects and records report at most 100 issues too, of every sort', () => {
   expect(issuesOf(record(number)(keys('a', 'x')))).toHaveLength(100)
 })
 
-test('what a parser throws is passed on unchanged, whatever contains it', () => {
-  const error = new Error('mine')
-  const throws = (): never => {
-    throw error
-  }
-  const nestings: [(input: unknown) => unknown, unknown][] = [
-    [pipe(throws, string), 1],
-    [pipe(unknown, throws), 1],
-    [union(throws, unknown), 1],
-    [array(throws), [1]],
-    [tuple(throws), [1]],
-    [object({ a: throws }), { a: 1 }],
-    [object({ a: optional(throws) }), { a: 1 }],
-    [record(throws), { a: 1 }],
-    [tagged('type', { a: throws }), { type: 'a' }],
-    [(input) => standard(throws)['~standard'].validate(input), 1],
-    [(input) => parse(throws, input), 1],
-  ]
-  for (const [parser, input] of nestings) {
-    let caught: unknown
-    try {
-      parser(input)
-    } catch (thrown) {
-      caught = thrown
-    }
-    expect(caught).toBe(error)
-  }
-})
-
 test('what a getter throws is passed on', () => {
   const error = new Error('mine')
   const input = {
@@ -816,15 +844,6 @@ test('a parser returning hundreds of thousands of issues does not overflow the s
 })
 
 describe('parse', () => {
-  const thrownBy = (run: () => unknown): unknown => {
-    try {
-      run()
-    } catch (error) {
-      return error
-    }
-    throw new Error('expected a throw')
-  }
-
   test('returns the parsed value', () => {
     expect(parse(numericText, '1')).toBe(1)
     expect(parse(unknown, undefined)).toBe(undefined)

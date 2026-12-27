@@ -1,571 +1,273 @@
 import * as fc from 'fast-check'
-import { isDeepStrictEqual } from 'node:util'
+import assert from 'node:assert/strict'
 import * as v from 'valibot'
 import { z } from 'zod'
 import {
-  fail,
+  array,
+  boolean,
+  check,
+  type Issue,
+  literal,
   number,
   object,
   ok,
   optional,
-  parse,
+  type Parser,
   pipe,
   record,
+  string,
+  tagged,
+  tuple,
   union,
-  unknown,
-  type Parser,
-  type Result,
 } from '../src/index.ts'
-import { cases, hostile, inputs, pipeKinds, schemas, type Case } from './arbitraries.ts'
-import { build } from './build.ts'
-import { difference, interpret, isTooLong, show, type Schema } from './model.ts'
+import { sequences, type StepOf, unit } from '../testing/index.ts'
 
-/** Keyed by property, and by the kind of the outermost schema. */
-export const tally = new Map<string, { accepted: number; rejected: number }>()
-const count = (name: string, result: Result) => {
-  const entry = tally.get(name) ?? { accepted: 0, rejected: 0 }
-  entry[result.issues ? 'rejected' : 'accepted']++
-  tally.set(name, entry)
-}
-
-export const messagesUnseen = new Set([
-  'expected string',
-  'expected number',
-  'expected boolean',
-  'expected array',
-  'expected array of length 2',
-  'expected object',
-  'expected plain object',
-  'missing key',
-  'unexpected key',
-  'falsy',
-  'too long',
-  'never',
-  'no alternatives',
-])
-
-function insist(condition: unknown, complaint: string, schema?: Schema): asserts condition {
-  if (!condition) throw new Error(schema ? `${complaint}\nschema: ${show(schema)}` : complaint)
-}
-
-const isObject = (value: unknown): value is object =>
-  (typeof value === 'object' && value !== null) || typeof value === 'function'
-
-function reachable(value: unknown, seen = new Set<object>()): Set<object> {
-  if (!isObject(value) || seen.has(value)) return seen
-  seen.add(value)
-  for (const key of Reflect.ownKeys(value)) {
-    const property = Object.getOwnPropertyDescriptor(value, key)!
-    // Hidden getters are built-in ones, such as `arguments.callee`, which may throw.
-    if (!property.get || property.enumerable === true) reachable(Reflect.get(value, key), seen)
-  }
-  return seen
-}
-
-const snapshot = (value: unknown): unknown[] =>
-  [...reachable(value)].flatMap((o) => [
-    o,
-    Object.getPrototypeOf(o),
-    Object.isExtensible(o),
-    ...Reflect.ownKeys(o).flatMap((key) => {
-      const d = Object.getOwnPropertyDescriptor(o, key)!
-      return [key, d.value, d.get, d.set, d.writable, d.enumerable, d.configurable]
-    }),
-  ])
-const identical = (a: unknown[], b: unknown[]) =>
-  a.length === b.length && a.every((x, i) => Object.is(x, b[i]))
-
-const matchesModel = ({ schema, input }: Case) => {
-  const result = build(schema)(input)
-  const problem = difference(result, interpret(schema, input))
-  insist(problem === undefined, problem ?? '', schema)
-  return result
-}
-
-function polluted<T>(body: () => T): T {
-  Object.defineProperty(Object.prototype, 'a', {
-    value: 'polluted',
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  })
-  try {
-    return body()
-  } finally {
-    delete (Object.prototype as { a?: unknown }).a
-  }
-}
-
-const withoutChoicesOrPipes = { without: ['union', 'tagged', ...pipeKinds] } as const
-
-const property = <T>(name: string, arbitrary: fc.Arbitrary<T>, check: (value: T) => void) => ({
+const property = <T>(name: string, arbitrary: fc.Arbitrary<T>, verify: (value: T) => void) => ({
   name,
-  assert: (parameters: fc.Parameters<[T]>): Promise<void> =>
-    fc.assert(
-      fc.property(arbitrary, (value) => {
-        check(value)
-      }),
-      parameters,
-    ),
+  assert: (parameters: fc.Parameters<[T]>) => fc.assert(fc.property(arbitrary, verify), parameters),
 })
 
-export const properties = [
-  property('agrees with the model', cases(), (c) => {
-    const result = matchesModel(c)
-    count('model', result)
-    count(c.schema.kind, result)
-    for (const { message } of result.issues ?? []) messagesUnseen.delete(message)
-  }),
+const key = fc.oneof(fc.string(), fc.constantFrom(...Object.getOwnPropertyNames(Object.prototype)))
+const primitive = fc.oneof(
+  fc.string(),
+  fc.double(),
+  fc.bigInt(),
+  fc.constantFrom(0, -0, NaN, Infinity, -Infinity, '', true, false, null, undefined, Symbol('s')),
+)
 
-  property(
-    'agrees with the model on input unrelated to the schema',
-    fc.record({ schema: schemas({ depth: 1 }), input: hostile }),
-    matchesModel,
-  ),
-
-  property('agrees with the model while Object.prototype is polluted', cases({ depth: 2 }), (c) => {
-    polluted(() => matchesModel(c))
-  }),
-
-  // Some recursive schemas, such as a tuple of itself, accept nothing.
-  property(
-    'accepts input that is valid by construction, and returns an equal value',
-    schemas({ inhabited: true, strict: true, without: ['recursive', ...pipeKinds] }).chain(
-      (schema) => inputs(schema, { noise: 0 }).map((input) => ({ schema, input })),
-    ),
-    ({ schema, input }) => {
-      const result = build(schema)(input)
-      insist(!result.issues, `rejected valid input: ${JSON.stringify(result.issues)}`, schema)
-      insist(sameContent(result.value, input), 'the output differs from the input', schema)
-    },
-  ),
-
-  // `'strip'` can break this, because an earlier member of a union or stage of a pipe may judge the
-  // stripped value differently. So can `tagged`, which reads a tag that is not enumerable but may not
-  // output it.
-  property(
-    'a schema that does not transform accepts its own output unchanged',
-    fc.oneof(
-      cases({ strict: true, without: ['transform', 'tagged'] }, 1),
-      cases(withoutChoicesOrPipes, 1),
-    ),
-    ({ schema, input }) => {
-      const parser = build(schema)
-      const once = parser(input)
-      count('own output', once)
-      if (once.issues) return
-      insist(
-        isDeepStrictEqual(parser(once.value), once),
-        'a second parse gave another result',
-        schema,
-      )
-    },
-  ),
-
-  property('does not mutate its input', cases(), ({ schema, input }) => {
-    const before = snapshot(input)
-    build(schema)(input)
-    insist(identical(before, snapshot(input)), 'the input changed', schema)
-  }),
-
-  property(
-    'shares no container with its input, or with its other results',
-    cases({ without: ['unknown'] }, 1),
-    ({ schema, input }) => {
-      const parser = build(schema)
+const literals = property(
+  'literal matches set membership and lists every choice in declaration order',
+  fc.record({ choices: fc.array(primitive), candidate: primitive }),
+  ({ choices, candidate }) => {
+    const parser = literal(...choices)
+    const members = new Set<unknown>(choices)
+    const values = choices.map(String)
+    const issue =
+      values.length > 0
+        ? { message: `expected ${values.join(' | ')}`, path: [], code: 'expected one of', values }
+        : { message: 'no alternatives', path: [] }
+    for (const input of [...choices, candidate, -0, 0, NaN, Symbol('s')]) {
       const result = parser(input)
-      count('sharing', result)
-      if (result.issues) return
-      const others = new Set([...reachable(input), ...reachable(parser(input))])
-      insist(
-        ![...reachable(result.value)].some((o) => o !== Object.prototype && others.has(o)),
-        'a container is shared',
-        schema,
-      )
-    },
-  ),
+      if (members.has(input)) assert.deepStrictEqual(result, { value: input, issues: undefined })
+      else assert.deepStrictEqual(result, { issues: [issue] })
+    }
+  },
+)
 
-  property(
-    'outputs only the declared keys',
-    cases({ depth: 2 }, 1).filter((c) => c.schema.kind === 'object'),
-    ({ schema, input }) => {
-      const result = build(schema)(input)
-      count('declared keys', result)
-      if (result.issues || schema.kind !== 'object') return
-      const output = result.value
-      insist(isObject(output), 'expected an object', schema)
-      const keys = Reflect.ownKeys(output)
-      insist(
-        keys.every((key) => schema.fields.some((f) => f.key === key)),
-        'an undeclared key was output',
-        schema,
-      )
-      insist(
-        schema.fields.every((f) => f.optional || keys.includes(f.key)),
-        'a required key is absent',
-        schema,
-      )
-      for (const { key } of schema.fields)
-        if (!keys.includes(key))
-          insist(Reflect.get(output, key) === undefined, 'an absent key has a value', schema)
-    },
-  ),
+const keyed = { examples: ['x', '__proto__'], arbitrary: key }
+export const layers = sequences({
+  array: unit,
+  tuple: unit,
+  union: unit,
+  transform: unit,
+  field: keyed,
+  entry: keyed,
+  tag: keyed,
+})
 
-  property(
-    'the enumerability of a declared field never affects validation',
-    fc.tuple(fc.string(), fc.boolean(), fc.boolean(), fc.oneof(fc.integer(), hostile)),
-    ([key, required, present, value]) => {
-      const field = required ? number : optional(number)
-      const visible = { [key]: field }
-      const hidden = Object.defineProperty({ ...visible }, key, { enumerable: false })
-      const input = present ? { [key]: value } : {}
-      insist(
-        isDeepStrictEqual(object(visible)(input), object(hidden)(input)),
-        'a hidden field changed the result',
-      )
-    },
-  ),
-
-  property(
-    'record lookups return only parsed values or undefined',
-    fc.tuple(
-      fc.dictionary(fc.string(), fc.integer()),
-      fc.constantFrom(...Object.getOwnPropertyNames(Object.prototype)),
-      fc.boolean(),
-    ),
-    ([entries, key, present]) => {
-      const input = { ...entries, ...(present && { [key]: 42 }) }
-      const result = parse(record(number), input)
-      insist(
-        result[key] === Object.getOwnPropertyDescriptor(input, key)?.value,
-        'record leaked a value',
-      )
-    },
-  ),
-
-  property(
-    'translation metadata contributes only code and values',
-    fc.record({
-      code: fc.string(),
-      values: fc.array(fc.integer()),
-      message: fc.string(),
-      path: hostile,
-      other: hostile,
-    }),
-    (data) => {
-      const { code, values } = data
-      const result = fail('message', ['field'], data)
-      insist(
-        isDeepStrictEqual(result.issues, [{ message: 'message', path: ['field'], code, values }]),
-        'unexpected issue data',
-      )
-    },
-  ),
-
-  // After `'strip'`, a later stage of a pipe reports on a value that is no longer the input. `tagged`
-  // reports a tag that is absent, even from a primitive, as it does a wrong one.
-  property(
-    'every issue points at a place in the input',
-    fc.oneof(
-      cases({ without: ['tagged', ...pipeKinds] }, 10),
-      cases({ strict: true, without: ['tagged', 'transform', 'refine'] }, 10),
-    ),
-    ({ schema, input }) => {
-      const result = build(schema)(input)
-      count('paths', result)
-      if (!result.issues) return
-      insist(result.issues.length > 0, 'rejected without a reason', schema)
-      for (const { message, path } of result.issues) {
-        let at: unknown = input
-        path.forEach((step, i) => {
-          const container = at
-          insist(isObject(container), `${String(step)} is a step into a primitive`, schema)
-          insist(
-            typeof step === (Array.isArray(container) ? 'number' : 'string'),
-            'a step has the wrong type',
-            schema,
-          )
-          const missing =
-            !Array.isArray(container) &&
-            !Object.prototype.propertyIsEnumerable.call(container, step)
-          insist(
-            missing === (message === 'missing key' && i === path.length - 1),
-            `"${message}" at ${path.map(String)}`,
-            schema,
-          )
-          at = Reflect.get(container, step)
-        })
-      }
-    },
-  ),
-
-  property('is deterministic', cases(), ({ schema, input }) => {
-    const parser = build(schema)
-    const first = parser(input)
-    insist(
-      isDeepStrictEqual(first, parser(input)) && isDeepStrictEqual(first, build(schema)(input)),
-      'results differ',
-      schema,
-    )
+const nesting = property(
+  'nested transforms reach the output and failures keep their paths and metadata',
+  fc.record({
+    layers: layers.arbitrary({ maxLength: 24, size: 'medium' }),
+    text: fc.string({ minLength: 1 }),
+    message: fc.string(),
+    path: fc.array(fc.oneof(key, fc.integer(), fc.constant(Symbol.iterator)), { maxLength: 4 }),
+    code: fc.string(),
+    values: fc.array(primitive),
   }),
+  verifyNesting,
+)
 
-  // Reading twice would let a getter show the check one value and the caller another.
-  property(
-    'reads each property of an object once',
-    fc.record({
-      schema: schemas({ depth: 1, ...withoutChoicesOrPipes }),
-      dictionary: fc.boolean(),
-      entries: fc.dictionary(fc.constantFrom('a', 'b', '__proto__', 'toString'), hostile),
-    }),
-    ({ schema, dictionary, entries }) => {
-      const reads: string[] = []
-      const input = {}
-      for (const [key, value] of Object.entries(entries))
-        Object.defineProperty(input, key, { enumerable: true, get: () => (reads.push(key), value) })
-      const part = build(schema)
-      const keys = Object.keys(entries)
-      const parser = dictionary
-        ? record(part)
-        : object(Object.fromEntries(keys.map((key) => [key, part])))
-      parser(input)
-      insist(isDeepStrictEqual(reads.toSorted(), keys.toSorted()), `reads were [${reads}]`, schema)
-    },
-  ),
+type Nesting = Required<Issue> & { layers: readonly StepOf<typeof layers>[]; text: string }
 
-  property(
-    'pipe composes like functions',
-    fc.tuple(cases({ depth: 2 }), schemas({ depth: 1 }), schemas({ depth: 1 })),
-    ([{ schema, input }, second, third]) => {
-      const [p, q, r] = [build(schema), build(second), build(third)]
-      const result = p(input)
-      count('pipe', result)
-      insist(isDeepStrictEqual(pipe(unknown, p)(input), result), 'left identity', schema)
-      insist(isDeepStrictEqual(pipe(p, unknown)(input), result), 'right identity', schema)
-      insist(
-        isDeepStrictEqual(pipe(pipe(p, q), r)(input), pipe(p, pipe(q, r))(input)),
-        'associativity',
-        schema,
-      )
-      const received: unknown[] = []
-      const piped = pipe(p, (value) => {
-        received.push(value)
-        return ok('next')
-      })(input)
-      insist(
-        isDeepStrictEqual(received, result.issues ? [] : [result.value]),
-        'next must run exactly when the parser succeeds',
-        schema,
-      )
-      insist(
-        isDeepStrictEqual(piped, result.issues ? result : ok('next')),
-        'wrong pipe result',
-        schema,
-      )
-    },
-  ),
-
-  property(
-    'union is its first member to match',
-    fc.array(schemas({ depth: 1 }), { minLength: 1, maxLength: 4 }).chain((members) =>
-      fc.record({
-        members: fc.constant(members),
-        input: fc.oneof(...members.map((m) => inputs(m, { noise: 10 }))),
-      }),
-    ),
-    ({ members, input }) => {
-      const parsers = members.map((member) => build(member))
-      let calls = 0
-      const counted = parsers.map((parser): Parser => (value) => {
-        calls++
-        return parser(value)
-      })
-      const actual = union(...counted)(input)
-      count('first match', actual)
-      const results = parsers.map((parser) => parser(input))
-      const first = results.findIndex((result) => !result.issues)
-      insist(
-        calls === (first < 0 ? parsers.length : first + 1),
-        'members after a match must not run',
-      )
-      insist(
-        isDeepStrictEqual(
-          actual,
-          first < 0 ? { issues: results.flatMap((result) => result.issues ?? []) } : results[first],
-        ),
-        `not the first match, for ${members.map((member) => show(member)).join(' or ')}`,
-      )
-    },
-  ),
-
-  property(
-    'parse returns the result, or throws every issue',
-    cases({ depth: 2 }),
-    ({ schema, input }) => {
-      const parser = build(schema)
-      const result = parser(input)
-      count('parse', result)
-      if (!result.issues) {
-        insist(
-          isDeepStrictEqual(parse(parser, input), result.value),
-          'parse gave another result',
-          schema,
-        )
-        return
-      }
-      let error: unknown
-      try {
-        parse(parser, input)
-      } catch (thrown) {
-        error = thrown
-      }
-      const lines = result.issues.map((i) =>
-        i.path.length > 0 ? `${i.path.map(String).join('.')}: ${i.message}` : i.message,
-      )
-      insist(
-        error instanceof TypeError && error.message === lines.join('\n'),
-        `threw ${error}`,
-        schema,
-      )
-      insist(isDeepStrictEqual(error.cause, result), 'the cause is not the Fail', schema)
-    },
-  ),
-
-  // `pipe` is left out because of a zod bug, which test/property.test.ts pins down.
-  property(
-    'accepts what zod accepts, with an equal result',
-    cases({ shared: true, without: ['tagged', 'recursive', 'transform', 'pipe'] }),
-    ({ schema, input }) => {
-      const ours = build(schema)(input)
-      count('zod', ours)
-      const theirs = toZod(schema).safeParse(input)
-      insist(
-        theirs.success === !ours.issues,
-        `zod ${theirs.success ? 'accepts' : 'rejects'}`,
-        schema,
-      )
-      if (theirs.success && !ours.issues)
-        insist(sameContent(ours.value, theirs.data), 'zod gives another result', schema)
-    },
-  ),
-
-  property(
-    'accepts what valibot accepts, with an equal result',
-    cases({ shared: true, without: ['tagged', 'recursive', ...pipeKinds] }),
-    ({ schema, input }) => {
-      const ours = build(schema)(input)
-      count('valibot', ours)
-      const theirs = v.safeParse(toValibot(schema), input)
-      insist(
-        theirs.success === !ours.issues,
-        `valibot ${theirs.success ? 'accepts' : 'rejects'}`,
-        schema,
-      )
-      if (theirs.success && !ours.issues)
-        insist(sameContent(ours.value, theirs.output), 'valibot gives another result', schema)
-    },
-  ),
-]
-
-/** Ignores prototypes, property attributes, and symbol and hidden keys. */
-function sameContent(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (Array.isArray(a) || Array.isArray(b)) {
-    // Array parsers read every index, including holes that Object.entries would skip.
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-    for (let i = 0; i < a.length; i++) if (!sameContent(a[i], b[i])) return false
-    return true
-  }
-  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false
-  const [x, y] = [new Map(Object.entries(a)), new Map(Object.entries(b))]
-  return (
-    x.size === y.size &&
-    [...x].every(([key, value]) => y.has(key) && sameContent(value, y.get(key)))
+export function verifyNesting({ layers: steps, text, message, path, code, values }: Nesting) {
+  let parser: Parser = check(
+    pipe(string, (value) => ok(value.length)),
+    (length) => length > 0,
+    message,
+    Object.freeze(path),
+    { code, values: Object.freeze(values) },
   )
-}
+  let valid: unknown = text
+  let invalid: unknown = ''
+  let expected: unknown = text.length
+  let issues: Issue[] = [{ message, path, code, values }]
 
-const rules = { truthy: Boolean, short: (value: unknown) => !isTooLong(value), never: () => false }
-
-function toZod(schema: Schema): z.ZodType {
-  switch (schema.kind) {
-    case 'unknown':
-      return z.unknown()
-    case 'string':
-      return z.string()
-    case 'number':
-      return z.number()
-    case 'boolean':
-      return z.boolean()
-    case 'literal':
-      return z.literal(schema.values as string[])
-    case 'array':
-      return z.array(toZod(schema.item))
-    case 'tuple':
-      return z.tuple(schema.items.map(toZod) as [z.ZodType])
-    case 'record':
-      return z.record(z.string(), toZod(schema.value))
-    case 'union':
-      return z.union(schema.members.map(toZod))
-    case 'refine':
-      return toZod(schema.of).refine(rules[schema.rule])
-    case 'object': {
-      const shape = Object.fromEntries(
-        schema.fields.map((f) => {
-          const field = toZod(f.schema)
-          return [f.key, f.optional ? z.exactOptional(field) : field]
-        }),
-      )
-      return schema.strip ? z.object(shape) : z.strictObject(shape)
-    }
-    case 'tagged':
-    case 'recursive':
-    case 'self':
-    case 'transform':
-    case 'pipe':
-      throw new Error('not compared')
+  // Both inputs must reach the leaf, even when it is buried under many containers.
+  function wrap(segment: PropertyKey, input: (child: unknown) => object, output = input) {
+    valid = Object.freeze(input(valid))
+    invalid = Object.freeze(input(invalid))
+    expected = output(expected)
+    issues = issues.map((issue) => ({ ...issue, path: [segment, ...issue.path] }))
   }
+
+  for (const step of steps) {
+    switch (step.kind) {
+      case 'array':
+        parser = array(parser)
+        wrap(0, (child) => [child])
+        break
+      case 'tuple':
+        parser = tuple(boolean, parser, number)
+        wrap(1, (child) => [true, child, 0])
+        break
+      case 'transform':
+        parser = pipe(parser, (value) => ok([value]))
+        expected = [expected]
+        break
+      case 'union':
+        parser = union(boolean, parser)
+        issues.unshift({ message: 'expected boolean', path: [] })
+        break
+      case 'field': {
+        const field = step.value
+        parser = object({ [field]: optional(parser) }, 'strip')
+        const prototype = field in Object.prototype ? null : Object.prototype
+        wrap(
+          field,
+          (child) => ({ [field]: child, [field + '!']: 'extra' }),
+          (child) => ({ __proto__: prototype, [field]: child }),
+        )
+        break
+      }
+      case 'entry': {
+        const field = step.value
+        parser = record(parser)
+        wrap(
+          field,
+          (child) => ({ [field]: child }),
+          (child) => ({ __proto__: null, [field]: child }),
+        )
+        break
+      }
+      case 'tag':
+        parser = tagged('kind', { [step.value]: object({ value: parser }, 'strip') })
+        wrap(
+          'value',
+          (value) => ({ kind: step.value, value }),
+          (value) => ({ value }),
+        )
+        break
+    }
+  }
+
+  // Reusing the parser after a success must give the same failure.
+  assert.deepStrictEqual(parser(invalid), { issues })
+  assert.deepStrictEqual(parser(valid), { value: expected, issues: undefined })
+  assert.deepStrictEqual(parser(invalid), { issues })
 }
 
-/** Allows for the intended differences that test/property.test.ts pins down. */
-function toValibot(schema: Schema): v.GenericSchema {
-  const notArray = v.custom<any>((input) => !Array.isArray(input))
-  switch (schema.kind) {
-    case 'unknown':
-      return v.unknown()
-    case 'string':
-      return v.string()
-    case 'number':
-      return v.pipe(v.number(), v.finite())
-    case 'boolean':
-      return v.boolean()
-    case 'literal':
-      return v.picklist(schema.values as string[])
-    case 'array':
-      return v.array(toValibot(schema.item))
-    case 'tuple':
-      return v.pipe(
-        v.array(v.unknown()),
-        v.length(schema.items.length),
-        v.strictTuple(schema.items.map(toValibot)),
-      )
-    case 'record':
-      return v.pipe(notArray, v.record(v.string(), toValibot(schema.value)))
-    case 'union':
-      return v.union(schema.members.map(toValibot))
-    case 'object': {
-      const shape = Object.fromEntries(
-        schema.fields.map((f) => {
-          const field = toValibot(f.schema)
-          return [f.key, f.optional ? v.exactOptional(field) : field]
-        }),
-      )
-      return v.pipe(notArray, schema.strip ? v.object(shape) : v.strictObject(shape))
+type Tree = { id: number; children: Tree[] }
+const tree: Parser<Tree> = object({ id: number, children: array((input) => tree(input)) })
+const forest = array(tree)
+
+const recursion = property(
+  'recursive parsers copy shared branches but reject every path back to an ancestor',
+  fc.record({ parents: fc.array(fc.nat(), { maxLength: 40, size: 'medium' }), back: fc.nat() }),
+  ({ parents, back }) => {
+    const root: Tree = { id: 0, children: [] }
+    const nodes = [{ node: root, path: [] as PropertyKey[], ancestors: [root] }]
+    // A parent always precedes its children, even after fast-check shrinks the list.
+    for (const index of parents) {
+      const { node, path, ancestors } = nodes[index % nodes.length]!
+      const child: Tree = { id: nodes.length, children: [] }
+      nodes.push({
+        node: child,
+        path: [...path, 'children', node.children.length],
+        ancestors: [...ancestors, child],
+      })
+      node.children.push(child)
     }
-    case 'tagged':
-    case 'recursive':
-    case 'self':
-    case 'refine':
-    case 'transform':
-    case 'pipe':
-      throw new Error('not compared')
-  }
-}
+    const input = [root, root]
+    const expected = structuredClone(input)
+    const seen = new Set<object>([input, ...nodes.flatMap(({ node }) => [node, node.children])])
+    const fresh = (value: unknown) => {
+      if (typeof value !== 'object' || !value) return
+      assert.ok(!seen.has(value), 'shared output container')
+      seen.add(value)
+      for (const child of Object.values(value)) fresh(child)
+    }
+    for (let i = 0; i < 2; i++) {
+      const result = forest(input)
+      assert.deepStrictEqual(result, { value: expected, issues: undefined })
+      assert.deepStrictEqual(input, expected)
+      fresh(result.value)
+    }
+    const { node, path, ancestors } = nodes.at(-1)!
+    node.children.push(ancestors[back % ancestors.length]!, { id: NaN, children: [] })
+    const issues = [0, 1].flatMap((index) => [
+      { message: 'nested too deeply', path: [index, ...path, 'children', 0] },
+      { message: 'expected number', path: [index, ...path, 'children', 1, 'id'] },
+    ])
+    assert.deepStrictEqual(forest(input), { issues })
+  },
+)
+
+const roles = ['admin', 'member'] as const
+const users = array(
+  object(
+    {
+      name: string,
+      role: literal(...roles),
+      location: optional(tuple(number, number)),
+    },
+    'strip',
+  ),
+)
+const zodUsers = z.array(
+  z.object({
+    name: z.string(),
+    role: z.enum(roles),
+    location: z.exactOptional(z.tuple([z.number(), z.number()])),
+  }),
+)
+const coordinate = v.pipe(v.number(), v.finite())
+const valibotUsers = v.array(
+  v.object({
+    name: v.string(),
+    role: v.picklist(roles),
+    location: v.exactOptional(v.strictTuple([coordinate, coordinate])),
+  }),
+)
+const finite = fc.double({ noNaN: true, noDefaultInfinity: true })
+const user = fc.record(
+  {
+    name: fc.string(),
+    role: fc.constantFrom(...roles),
+    location: fc.tuple(finite, finite),
+    extra: primitive,
+  },
+  { requiredKeys: ['name', 'role'] },
+)
+
+const comparison = property(
+  'nested user lists agree with Zod and Valibot before and after corruption',
+  fc.record({
+    list: fc.array(user, { minLength: 1 }),
+    index: fc.nat(),
+    fault: fc.constantFrom(
+      { name: null },
+      { role: 'guest' },
+      { location: undefined },
+      { location: [1] },
+      { location: [0, 1, 2] },
+      { location: [0, Infinity] },
+    ),
+  }),
+  ({ list, index, fault }) => {
+    const result = users(list)
+    assert.deepStrictEqual(result, { value: zodUsers.parse(list), issues: undefined })
+    assert.deepStrictEqual(result.value, v.parse(valibotUsers, list))
+    const at = index % list.length
+    const invalid = list.map((item, i) => (i === at ? { ...item, ...fault } : item))
+    const zod = zodUsers.safeParse(invalid)
+    assert.equal(zod.success, false)
+    assert.equal(v.safeParse(valibotUsers, invalid).success, false)
+    assert.deepStrictEqual(
+      users(invalid).issues?.map((issue) => issue.path),
+      zod.error.issues.map((issue) => issue.path),
+    )
+  },
+)
+
+export const properties = [literals, nesting, recursion, comparison]

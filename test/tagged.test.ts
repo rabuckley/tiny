@@ -1,4 +1,3 @@
-import * as fc from 'fast-check'
 import { describe, expect, test } from 'vitest'
 import {
   literal,
@@ -86,11 +85,11 @@ describe('tagged', () => {
     expect(names.map((type) => parse(parser, { type }))).toEqual(names.map((name) => `ran ${name}`))
   })
 
-  test('an inherited tag does not choose a parser', () => {
-    // Unlike `shape`, this does not check the tag itself.
-    const loose = tagged('type', { circle: object({ radius: number }) })
-    const input = Object.create({ type: 'circle' }, { radius: { value: 1, enumerable: true } })
-    expect(loose(input)).toEqual({
+  test('a tag must be own but can be non-enumerable', () => {
+    const parser = tagged('type', { circle: unknown })
+    const hidden = Object.defineProperty({}, 'type', { value: 'circle' })
+    expect(parse(parser, hidden)).toBe(hidden)
+    expect(parser(Object.create({ type: 'circle' }))).toEqual({
       issues: [
         { message: 'expected circle', path: ['type'], code: 'expected one of', values: ['circle'] },
       ],
@@ -108,26 +107,25 @@ describe('tagged', () => {
     expect(parse(parser, { type: 'a' })).toBe(value)
   })
 
-  test('agrees with union on what is accepted', async () => {
-    const either = union(circle, square)
-    const field = fc.constantFrom<unknown>('circle', 'square', 'x', 1, undefined, null)
-    const input = fc.oneof(
-      fc.record({ type: field, radius: field, side: field }, { requiredKeys: [] }),
-      fc.record({ type: fc.constant('circle'), radius: field }),
-      fc.record({ type: fc.constant('square'), side: field }),
-    )
-    const seen = { accepted: 0, rejected: 0 }
-    const values = await fc.sample(input, { numRuns: 5_000, seed: 1 })
-    values.forEach((value) => {
-      const [a, b] = [shape(value), either(value)]
-      expect(Boolean(a.issues)).toBe(Boolean(b.issues))
-      if (a.issues) seen.rejected++
-      else {
-        expect(a).toStrictEqual(b)
-        seen.accepted++
-      }
-    })
-    expect(Math.min(seen.accepted, seen.rejected)).toBeGreaterThan(50)
+  test.each([
+    ['tagged', shape],
+    ['union', union(circle, square)],
+  ] as const)('%s accepts exactly the complete shapes', (_, parser) => {
+    const values = ['circle', 'square', 'x', 1, undefined, null]
+    const fields = (key: string) => [{}, ...values.map((value) => ({ [key]: value }))]
+    const accepted = []
+    for (const type of fields('type'))
+      for (const radius of fields('radius'))
+        for (const side of fields('side')) {
+          const input = { ...type, ...radius, ...side }
+          const result = parser(input)
+          if (!result.issues) accepted.push({ input, result })
+        }
+    const valid = [
+      { type: 'circle', radius: 1 },
+      { type: 'square', side: 1 },
+    ]
+    expect(accepted).toStrictEqual(valid.map((input) => ({ input, result: ok(input) })))
   })
 
   test('takes linear time in a recursive schema, where a union would take exponential time', () => {

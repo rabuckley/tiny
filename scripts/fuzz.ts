@@ -1,18 +1,18 @@
 /**
  * pnpm fuzz [--seconds 45] [--workers 6]
- * pnpm fuzz --property 'agrees with the model' --seed 123 [--path 4:0:1]    replay a failure
+ * pnpm fuzz --property '<name>' --seed 123 [--path 4:0:1]    replay a failure
  */
 import { availableParallelism } from 'node:os'
 import { parseArgs } from 'node:util'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { properties, tally } from '../test/properties.ts'
+import { properties } from '../test/properties.ts'
 
 const RUNS = 2_000
 
 type Work = { deadline: number; firstSeed: number }
 
 type Message =
-  | { done: true; cases: number; tally: typeof tally }
+  | { done: true; cases: number }
   | { done: false; property: string; seed: number; report: string }
 
 if (isMainThread) await main()
@@ -27,7 +27,7 @@ async function work({ deadline, firstSeed }: Work) {
   for (let seed = firstSeed; ; seed++)
     for (const property of properties) {
       if (Date.now() >= deadline) {
-        send({ done: true, cases, tally })
+        send({ done: true, cases })
         return
       }
       try {
@@ -90,7 +90,6 @@ async function main() {
     `${properties.length} properties, ${workers} workers, ${seconds} s, first seeds ${base} + n * 1000000`,
   )
 
-  const totals: typeof tally = new Map()
   let cases = 0
   await Promise.all(
     Array.from(
@@ -110,13 +109,6 @@ async function main() {
                 return
               }
               cases += message.cases
-              for (const [name, { accepted, rejected }] of message.tally) {
-                const total = totals.get(name) ?? { accepted: 0, rejected: 0 }
-                totals.set(name, {
-                  accepted: total.accepted + accepted,
-                  rejected: total.rejected + rejected,
-                })
-              }
             })
             .on('error', (error) => {
               failed(`\nWorker ${n} crashed: ${describe(error)}`)
@@ -130,6 +122,5 @@ async function main() {
   )
 
   console.log(`${cases.toLocaleString('en')} cases passed`)
-  console.table(Object.fromEntries(totals))
   if (cases === 0) process.exitCode = 1
 }
