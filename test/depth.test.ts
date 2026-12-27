@@ -14,7 +14,7 @@ import {
   unknown,
   type Parser,
 } from '../src/index.ts'
-import { finite, sequencesBy } from '../testing/index.ts'
+import { finite, sequencesBy, sequencesOf } from '../testing/index.ts'
 
 const nest = (depth: number, leaf: unknown) => {
   let value = leaf
@@ -72,6 +72,26 @@ test('a RangeError from a recursive parser propagates and releases every contain
   tail[0] = 'ok'
   expect(wrapped(input)).toEqual(ok(input))
   expect(Json(nest(500, 'ok')).issues).toBeUndefined()
+})
+
+test('long paths and later cycles cannot crowd out the first cycle at the issue limit', () => {
+  const tails = sequencesOf(finite('short', 'long', 'cycle'))
+  for (const tail of tails.ofLength(3)) {
+    const input: unknown[] = Array(99).fill(0)
+    for (const item of tail)
+      input.push(item === 'cycle' ? input : item === 'long' ? nest(20, 0) : 0)
+
+    // Only one issue still fits. Long paths already cost too much at this point.
+    const cycle = tail.indexOf('cycle')
+    const short = tail.indexOf('short')
+    const expected = Array.from({ length: 99 }, (_, i) => ({
+      message: 'expected array',
+      path: [i],
+    }))
+    if (cycle >= 0) expected.push({ message: 'nested too deeply', path: [99 + cycle] })
+    else if (short >= 0) expected.push({ message: 'expected array', path: [99 + short] })
+    expect(Deep(input).issues).toStrictEqual(expected)
+  }
 })
 
 test('a recursive union keeps the depth failure when earlier alternatives fill the issue budget', () => {
