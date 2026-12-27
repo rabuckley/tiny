@@ -65,20 +65,25 @@ export const layers = sequences({
   tag: keyed,
 })
 
-const nesting = property(
-  'nested transforms reach the output and failures keep their paths and metadata',
-  fc.record({
-    layers: layers.arbitrary({ maxLength: 24, size: 'medium' }),
+type Layer = StepOf<typeof layers>
+type Nesting = Required<Issue> & { layers: readonly Layer[]; text: string }
+
+export function nestingCases(steps: fc.Arbitrary<Layer[]>) {
+  return fc.record({
+    layers: steps,
     text: fc.string({ minLength: 1 }),
     message: fc.string(),
     path: fc.array(fc.oneof(key, fc.integer(), fc.constant(Symbol.iterator)), { maxLength: 4 }),
     code: fc.string(),
     values: fc.array(primitive),
-  }),
+  })
+}
+
+const nesting = property(
+  'nested transforms reach the output and failures keep their paths and metadata',
+  nestingCases(layers.arbitrary({ maxLength: 24, size: 'medium' })),
   verifyNesting,
 )
-
-type Nesting = Required<Issue> & { layers: readonly StepOf<typeof layers>[]; text: string }
 
 export function verifyNesting({ layers: steps, text, message, path, code, values }: Nesting) {
   let parser: Parser = check(
