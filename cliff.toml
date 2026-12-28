@@ -1,6 +1,6 @@
 # Release notes for the commits since the last version tag:
 #
-#   pnpm release:notes | gh release create v1.2.3 --notes-file -
+#   pnpm release:notes | gh release create v1.2.3 --title v1.2.3 --notes-file -
 #
 # A breaking change's migration notes come from its BREAKING CHANGE footer.
 
