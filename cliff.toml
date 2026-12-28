@@ -1,0 +1,57 @@
+# Release notes for the commits since the last version tag:
+#
+#   pnpm release:notes | gh release create v1.2.3 --notes-file -
+#
+# A breaking change's migration notes come from its BREAKING CHANGE footer.
+
+[changelog]
+# The body has no version heading because the GitHub release supplies the title.
+body = """
+{#- Escaped so that GitHub does not read the <T> in Result<T> as an HTML tag. -#}
+{%- macro entry(commit) -%}
+- {{ commit.message | split(pat="\n") | first | upper_first | replace(from="<", to="&lt;") }} \
+([{{ commit.id | truncate(length=7, end="") }}](https://github.com/rabuckley/tiny/commit/{{ commit.id }}))
+{%- endmacro entry -%}
+
+{%- set breaking = commits | filter(attribute="breaking", value=true) -%}
+{%- if breaking | length > 0 %}
+### Breaking changes
+
+{% for commit in breaking -%}
+{{ self::entry(commit=commit) }}
+{#- Without a footer, git-cliff repeats the subject as the description. -#}
+{#- Kept on the bullet's line because git-cliff strips the indentation that would nest a paragraph. -#}
+{%- if commit.breaking_description != commit.message | split(pat="\n") | first -%}
+<br>{{ commit.breaking_description | replace(from="\n", to=" ") | replace(from="<", to="&lt;") }}
+{%- endif %}
+{% endfor -%}
+{%- endif -%}
+
+{%- for group, commits in commits | filter(attribute="breaking", value=false) | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+{{ self::entry(commit=commit) }}
+{% endfor -%}
+{%- endfor -%}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+# Only version tags mark a release; the repository has other tags.
+tag_pattern = "^v[0-9]"
+sort_commits = "oldest"
+# A type with no parser below is left out, with a warning so that a new type is noticed.
+filter_commits = true
+# A breaking change is listed whatever its type.
+protect_breaking_commits = true
+# The HTML comments fix the section order and are stripped by the template.
+commit_parsers = [
+  { message = "^feat", group = "<!-- 0 -->Features" },
+  { message = "^fix", group = "<!-- 1 -->Fixes" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^build", group = "<!-- 3 -->Build" },
+  { message = "^(test|bench|ci|chore)", skip = true },
+]
